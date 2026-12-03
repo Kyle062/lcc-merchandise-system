@@ -186,7 +186,7 @@ export const signReceipt = (data: string): string => {
   return sign.sign(privateKey, "hex");
 };
 
-//Keyword(Scanner.tsx POST /api/orders/verify, TailorScanner.tsx POST /api/orders/verify-tailor, Orders.tsx POST /api/orders/verify-stored, orderController.verifySignedReceiptAgainstGroup)-Checks signatures with public key only; Crypto: RSA-SHA256, RSASSA-PKCS1-v1.5, RSA-2048 public key, hex/base64/base64url signature.
+//Keyword(Scanner.tsx POST /api/orders/verify, orderController.compareReceiptForTailor POST /api/orders/verify-tailor, Orders.tsx POST /api/orders/verify-stored, orderController.verifySignedReceiptAgainstGroup)-Checks signatures with public key only; Crypto: RSA-SHA256, RSASSA-PKCS1-v1.5, RSA-2048 public key, hex/base64/base64url signature.
 export const verifyReceipt = (data: string, signature: string): boolean => {
   const verifyWithEncoding = (
     encoding: "hex" | "base64" | "base64url",
@@ -358,7 +358,7 @@ export const createSignedReceiptEnvelope = (
  * Open, decrypt, authenticate, and verify an opaque QR envelope.
  * Any malformed, altered, truncated, or wrongly signed envelope throws.
  */
-//Keyword(Scanner.tsx POST /api/orders/verify + /scan-preview + /confirm-scan, TailorScanner.tsx POST /api/orders/verify-tailor, Orders.tsx POST /api/orders/verify-stored)-Decrypts/authenticates/verifies scanned QR; Crypto: base64url; RSA-OAEP-SHA256 unwrap; AES-256-GCM decrypt/tag; raw-DEFLATE inflate; SHA-256 timingSafeEqual; RSA-SHA256 verify; canonical JSON; orderController checks DB snapshot.
+//Keyword(Scanner.tsx POST /api/orders/verify + /scan-preview + /confirm-scan, orderController.compareReceiptForTailor POST /api/orders/verify-tailor, Orders.tsx POST /api/orders/verify-stored)-Decrypts/authenticates/verifies scanned QR; Crypto: base64url; RSA-OAEP-SHA256 unwrap; AES-256-GCM decrypt/tag; raw-DEFLATE inflate; SHA-256 timingSafeEqual; RSA-SHA256 verify; canonical JSON; orderController checks DB snapshot.
 export const openReceiptEnvelope = (rawQr: string): OpenedReceiptEnvelope => {
   if (typeof rawQr !== "string") throw new Error("Invalid receipt");
   const raw = rawQr.trim();
@@ -596,7 +596,7 @@ export const verifySessionToken = (token: string): string | JwtPayload =>
 //Keyword(OrderController.placeOrder)-Generates public non-sequential order code; Crypto: crypto.randomUUID cryptographically secure randomness; not a digital signature.
 export const generateGroupCode = (): string => `LCC-ORDER-${crypto.randomUUID()}`;
 
-//Keyword(TailorScanner.tsx POST /api/orders/verify-tailor, Orders.tsx)-Compares QR copies without exposing raw admin QR; Crypto: SHA-256 UTF-8, lowercase hex truncated to first 16 chars, uppercase + 4-char grouping; display only, not full authentication.
+//Keyword(orderController.compareReceiptForTailor POST /api/orders/verify-tailor, Orders.tsx)-Compares QR copies without exposing raw admin QR; Crypto: SHA-256 UTF-8, lowercase hex truncated to first 16 chars, uppercase + 4-char grouping; display only, not full authentication.
 export const fingerprintQrPayload = (rawQr: string): string => {
   const value = String(rawQr || "").trim();
   if (!value) return "";

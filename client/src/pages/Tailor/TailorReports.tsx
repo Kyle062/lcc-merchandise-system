@@ -11,7 +11,6 @@ import {
   Download,
   DollarSign,
   Printer,
-  QrCode,
 } from "lucide-react";
 import {
   BarChart,
@@ -211,14 +210,6 @@ const TailorReports = () => {
             }
           >
             <Scissors size={20} /> <span>Work Queue</span>
-          </NavLink>
-          <NavLink
-            to="/tailor-scanner"
-            className={({ isActive }) =>
-              isActive ? "tailor-nav-item active" : "tailor-nav-item"
-            }
-          >
-            <QrCode size={20} /> <span>QR Check</span>
           </NavLink>
           <NavLink
             to="/tailor-reports"
