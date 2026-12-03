@@ -1,0 +1,31 @@
+.download-qr-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: auto;
+  min-height: 42px;
+  margin: 0 auto 14px;
+  padding: 0 16px;
+  border: 1px solid #047857;
+  border-radius: 10px;
+  background: #047857;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    opacity 160ms ease;
+}
+
+.download-qr-button:hover:not(:disabled) {
+  background: #065f46;
+  border-color: #065f46;
+}
+
+.download-qr-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}

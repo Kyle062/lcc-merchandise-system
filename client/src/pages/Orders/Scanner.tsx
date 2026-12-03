@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   CheckCircle,
   ShieldCheck,
+  Upload,
 } from "lucide-react";
 import { Html5Qrcode } from "html5-qrcode";
 import "../Orders/Orders.css";
@@ -24,6 +25,11 @@ import logo from "../../assets/images/LCClogo1.png";
 import Toast from "../../components/Toast/Toast";
 import type { ToastMessage, ToastType } from "../../components/Toast/Toast";
 import { isGroupBlocked } from "../../utils/blockedOrders";
+import {
+  getQrScanConfig,
+  scanQrImageFile,
+  startQrCamera,
+} from "../../utils/qrScanner";
 
 type ScanDiagnostic = {
   code: string;
@@ -43,7 +49,9 @@ const Scanner = () => {
   const [successData, setSuccessData] = useState<any>(null);
 
   const [previewData, setPreviewData] = useState<any>(null);
+  const [previewUser, setPreviewUser] = useState<any>(null);
   const [editedItems, setEditedItems] = useState<any[]>([]);
+  const [manualQr, setManualQr] = useState("");
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const showToast = (type: ToastType, title: string, message?: string) => {
@@ -54,16 +62,11 @@ const Scanner = () => {
 
   const token = localStorage.getItem("token");
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const scannerStartIdRef = useRef(0);
   const isProcessingRef = useRef(false);
   const previewOpenRef = useRef(false);
   const verifiedQrRef = useRef<string | null>(null);
-
-  const getQrBoxSize = () => {
-    const width = typeof window === "undefined" ? 280 : window.innerWidth;
-    if (width <= 600) return Math.min(220, Math.round(width * 0.68));
-    if (width <= 768) return Math.min(260, Math.round(width * 0.7));
-    return 280;
-  };
 
   const showScanDiagnostic = (diagnostic: ScanDiagnostic) => {
     setScanDiagnostic(diagnostic);
@@ -168,12 +171,14 @@ const Scanner = () => {
 
   const startScanner = useCallback(async () => {
     if (previewOpenRef.current) return;
+    const startId = ++scannerStartIdRef.current;
 
     const precheck = await getCameraPrecheck();
     if (precheck) {
-      showScanDiagnostic(precheck);
+      if (startId === scannerStartIdRef.current) showScanDiagnostic(precheck);
       return;
     }
+    if (startId !== scannerStartIdRef.current) return;
 
     const readerEl = document.getElementById("reader");
     if (!readerEl) return;
@@ -191,42 +196,26 @@ const Scanner = () => {
         scannerRef.current = null;
       }
 
-      readerEl.innerHTML = "";
-      const html5Qrcode = new Html5Qrcode("reader");
-      const qrBoxSize = getQrBoxSize();
+      const html5Qrcode = await startQrCamera({
+        elementId: "reader",
+        readerElement: readerEl,
+        preferredFacingMode: "environment",
+        config: getQrScanConfig(),
+        onScan: (decodedText: string) => {
+          void processScan(decodedText);
+        },
+      });
       scannerRef.current = html5Qrcode;
       clearScanDiagnostic();
 
-      const config = {
-        fps: 10,
-        qrbox: { width: qrBoxSize, height: qrBoxSize },
-        aspectRatio: 1.0,
-      };
-
-      const onScan = (decodedText: string) => processScan(decodedText);
-      try {
-        await html5Qrcode.start(
-          { facingMode: "environment" },
-          config,
-          onScan,
-          () => {},
-        );
-      } catch {
+      if (startId !== scannerStartIdRef.current) {
         try {
           if (html5Qrcode.isScanning) await html5Qrcode.stop();
           html5Qrcode.clear();
         } catch {
-          // ignore
+          // ignore stale stop
         }
-        readerEl.innerHTML = "";
-        const fallbackScanner = new Html5Qrcode("reader");
-        scannerRef.current = fallbackScanner;
-        await fallbackScanner.start(
-          { facingMode: "user" },
-          config,
-          onScan,
-          () => {},
-        );
+        return;
       }
     } catch (err: any) {
       const name = String(err?.name || "");
@@ -272,9 +261,13 @@ const Scanner = () => {
   }, []);
 
   useEffect(() => {
-    startScanner();
+    const startTimer = window.setTimeout(() => {
+      void startScanner();
+    }, 250);
 
     return () => {
+      window.clearTimeout(startTimer);
+      scannerStartIdRef.current += 1;
       if (scannerRef.current && scannerRef.current.isScanning) {
         scannerRef.current
           .stop()
@@ -283,9 +276,15 @@ const Scanner = () => {
       }
     };
   }, [startScanner]);
-  const processScan = async (decodedText: string) => {
-    if (!decodedText || decodedText.trim().length === 0) return;
-    if (isProcessingRef.current || previewOpenRef.current) return;
+  const processScan = async (decodedText: string, lockAlreadyHeld = false) => {
+    const qrText = String(decodedText || "").trim();
+    if (!qrText) return;
+    if (
+      !lockAlreadyHeld &&
+      (isProcessingRef.current || previewOpenRef.current)
+    ) {
+      return;
+    }
     isProcessingRef.current = true;
     verifiedQrRef.current = null;
 
@@ -293,14 +292,14 @@ const Scanner = () => {
     clearScanDiagnostic();
 
     try {
-      // The backend parses and verifies the signed {data,sig} JSON; raw order IDs are insufficient.
+      // The backend opens the opaque QR envelope, verifies its cryptography, and only then exposes order details.
       const verifyRes = await fetch(`${API_BASE}/api/orders/verify`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ qr: decodedText }),
+        body: JSON.stringify({ qr: qrText }),
       });
       const verifyData = await verifyRes.json();
 
@@ -335,14 +334,14 @@ const Scanner = () => {
       }
 
       // Re-send the exact raw QR; confirm-scan verifies it again inside a DB transaction.
-      verifiedQrRef.current = decodedText;
+      verifiedQrRef.current = qrText;
       const res = await fetch(`${API_BASE}/api/orders/scan-preview`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ qr: decodedText }),
+        body: JSON.stringify({ qr: qrText }),
       });
       const data = await res.json();
 
@@ -354,7 +353,9 @@ const Scanner = () => {
       } else {
         previewOpenRef.current = true;
         setPreviewData(data.group);
+        setPreviewUser(data.user || null);
         setEditedItems(data.items);
+        setManualQr("");
         showToast("success", "Receipt Verified!", `Loaded receipt for ${data.user?.full_name || "Student"}`);
       }
     } catch (error: any) {
@@ -369,6 +370,49 @@ const Scanner = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleQrFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file || previewOpenRef.current) {
+      return;
+    }
+
+    isProcessingRef.current = true;
+    setLoading(true);
+    clearScanDiagnostic();
+
+    try {
+      const decodedText = await scanQrImageFile(file);
+      if (!decodedText.trim()) {
+        throw new Error("No readable QR code was found in that image.");
+      }
+      await processScan(decodedText, true);
+    } catch (error: any) {
+      const diagnostic: ScanDiagnostic = {
+        code: "QR_IMAGE_FAILED",
+        title: "QR Not Found",
+        message:
+          error?.message ||
+          "No readable QR code was found in that image. Try a clearer screenshot.",
+        hint: "Use a sharp image that contains the full QR code, or paste the QR text below.",
+      };
+      showScanDiagnostic(diagnostic);
+      showToast("error", diagnostic.title, diagnostic.message);
+      isProcessingRef.current = false;
+    } finally {
+      event.target.value = "";
+      setLoading(false);
+    }
+  };
+
+  const handleManualScan = () => {
+    const qrText = manualQr.trim();
+    if (!qrText) {
+      showToast("error", "QR Text Required", "Paste the QR text before scanning.");
+      return;
+    }
+    void processScan(qrText);
   };
 
   const handleEditQty = (id: number, newQty: number) => {
@@ -507,7 +551,9 @@ const Scanner = () => {
   const closeModal = () => {
     previewOpenRef.current = false;
     setPreviewData(null);
+    setPreviewUser(null);
     setEditedItems([]);
+    setManualQr("");
     verifiedQrRef.current = null;
     isProcessingRef.current = false;
   };
@@ -636,7 +682,8 @@ const Scanner = () => {
           <div>
             <h1 className="orders-header-title">QR Scanner</h1>
             <p className="orders-last-updated">
-              Hold the student's QR code up to your camera.
+              Scan the student QR, or use an image or pasted QR text when the
+              camera cannot read it.
             </p>
           </div>
         </div>
@@ -786,8 +833,53 @@ const Scanner = () => {
               )}
             </div>
             <p className="scanner-help-text">
-              Align the QR code inside the green corners.
+              Align the QR code inside the green corners. If the camera cannot
+              read it, upload a QR image or paste the QR text.
             </p>
+
+            <div className="scanner-tools">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="scanner-file-input"
+                onChange={handleQrFile}
+              />
+              <button
+                type="button"
+                className="scanner-tool-button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={loading || !!previewData}
+              >
+                <Upload size={16} /> Upload QR image
+              </button>
+
+              <form
+                className="scanner-manual-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleManualScan();
+                }}
+              >
+                <input
+                  type="text"
+                  value={manualQr}
+                  onChange={(event) => setManualQr(event.target.value)}
+                  placeholder="Paste QR text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={loading || !!previewData}
+                  aria-label="Paste QR text"
+                />
+                <button
+                  type="submit"
+                  className="scanner-tool-button scanner-tool-button-primary"
+                  disabled={loading || !!previewData || !manualQr.trim()}
+                >
+                  Use QR text
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       </div>
@@ -810,9 +902,25 @@ const Scanner = () => {
 
               <div className="receipt-info">
                 <div className="receipt-info-row">
+                  <span>Order code:</span>
+                  <strong className="scanner-order-code">
+                    {previewData.group_code}
+                  </strong>
+                </div>
+                <div className="receipt-info-row">
+                  <span>Student:</span>
+                  <strong>{previewUser?.full_name || "Unknown student"}</strong>
+                </div>
+                <div className="receipt-info-row">
                   <span>Student ID:</span>
                   <strong>{previewData.user_id}</strong>
                 </div>
+                {previewUser?.course && (
+                  <div className="receipt-info-row">
+                    <span>Course:</span>
+                    <strong>{previewUser.course}</strong>
+                  </div>
+                )}
                 <div className="receipt-info-row">
                   <span>Status:</span>
                   <strong>{previewData.status}</strong>

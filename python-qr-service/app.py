@@ -1,11 +1,14 @@
 from flask import Flask, request, jsonify, send_file   # Flask core: app, query params, JSON responses, file streaming
 from flask_cors import CORS                            # Enables cross-origin requests from the frontend
 import qrcode                                          # QR code generator library
+from qrcode.constants import ERROR_CORRECT_L           # Compact QR error-correction level
 import io                                              # In-memory byte streams (used for the image buffer)
-import json                                            # Canonical JSON for signed QR payloads
 
 app = Flask(__name__)                                  # Creates the Flask application instance
 CORS(app, resources={r"/*": {"origins": "*"}})         # Allow ALL origins on ALL routes (dev-friendly, lock down in prod)
+
+QR_ENVELOPE_PREFIX = "LCCQR1."
+MAX_QR_CHARS = 16000
 
 
 @app.route("/health", methods=["GET"])
@@ -13,45 +16,26 @@ def health():
     return jsonify({"ok": True, "service": "qr"})
 
 
-def canonical_json(value):
-    """Return stable UTF-8 JSON: sorted keys, no insignificant whitespace."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def build_signed_qr_payload(data, sig):
-    """Return canonical data plus an RSA-SHA256 signature; signing stays in Node.js."""
-    if isinstance(data, str):
-        data = json.loads(data)
-    canonical_data = canonical_json(data)
-    return canonical_json({"data": canonical_data, "sig": sig})
-
-
 # ─────────────────────────────────────────────
 # ROUTE: /generate-qr  (GET or POST)
-# Input: canonical order `data` plus RSA-SHA256 `sig` from the Node backend.
-# Output: PNG QR containing canonical {"data":"...canonical_payload...","sig":"..."}.
-# The private key is read only by Node.js; this service never emits unsigned order QRs.
+# Input: one opaque `qr` envelope produced by the Node backend.
+# Output: PNG QR containing that envelope. This service never sees order data,
+# private keys, plaintext signatures, or unencrypted receipt fields.
 # ─────────────────────────────────────────────
 @app.route("/generate-qr", methods=["GET", "POST"])
 def generate_qr():
     body = request.get_json(silent=True) or {}
     source = request.args if request.method == "GET" else {**request.args, **body}
-    raw_qr = source.get("qr")
+    qr_text = source.get("qr")
 
-    try:
-        if isinstance(raw_qr, str):
-            source = json.loads(raw_qr)
-        data = source.get("data", source.get("payload"))
-        sig = source.get("sig", source.get("signature"))
-        if data is None or not isinstance(sig, str) or not sig:
-            return jsonify({"error": "Canonical order data and RSA signature are required"}), 400
-        qr_text = build_signed_qr_payload(data, sig)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return jsonify({"error": "Canonical order data must be valid JSON"}), 400
+    if not isinstance(qr_text, str) or not qr_text.startswith(QR_ENVELOPE_PREFIX):
+        return jsonify({"error": "An encrypted receipt envelope is required"}), 400
+    if len(qr_text) > MAX_QR_CHARS:
+        return jsonify({"error": "Receipt envelope is too large"}), 413
 
     qr = qrcode.QRCode(
         version=None,                                  # Auto-select the smallest QR version that fits
-        error_correction=1,                            # Error correction level L for compact receipts
+        error_correction=ERROR_CORRECT_L,              # Error correction level L for compact receipts
         box_size=10,                                   # Pixels per QR module
         border=4,                                      # Quiet zone border (4 modules, standard minimum)
     )

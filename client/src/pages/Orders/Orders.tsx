@@ -1,4 +1,4 @@
-import { API_BASE } from "../../config/api";
+import { API_BASE, QR_SERVICE_BASE } from "../../config/api";
 import React, { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -37,9 +37,11 @@ import RefundReceipt, {
   type RefundReceiptData,
 } from "../../components/RefundReceipt/RefundReceipt";
 import { getBlockedGroupIds } from "../../utils/blockedOrders";
+import { buildSignedQrUrl } from "../../utils/signedQr";
 
 interface OrderGroup {
   group_id: number;
+  group_code?: string;
   user_id: number;
   full_name: string;
   username: string;
@@ -47,6 +49,7 @@ interface OrderGroup {
   status: string;
   order_date: string;
   total_price: number;
+  qr_payload?: string | null;
   items: any[];
 }
 
@@ -216,6 +219,7 @@ const Orders = () => {
               status: item.status,
               order_date: item.group_created_at || item.order_date,
               total_price: 0,
+              qr_payload: item.qr_payload || null,
               items: [],
             };
           }
@@ -303,18 +307,28 @@ const Orders = () => {
       return;
     }
 
+    if (!selectedOrder.qr_payload) {
+      setVerification({
+        loading: false,
+        isValid: false,
+        message: "No protected receipt is available for this order.",
+        diffs: [],
+      });
+      return;
+    }
+
     const verify = async () => {
       setVerification((prev) => ({ ...prev, loading: true }));
       try {
         const res = await fetch(
-          `${API_BASE}/api/orders/verify-receipt`,
+          `${API_BASE}/api/orders/verify-stored`,
           {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ group_id: selectedOrder.group_id }),
+            body: JSON.stringify({ qr: selectedOrder.qr_payload }),
           },
         );
         const data = await res.json();
@@ -1258,7 +1272,7 @@ const Orders = () => {
               {verification.loading && (
                 <div className="receipt-verify-loading">
                   <RefreshCw size={16} className="spin-icon" />
-                  Verifying cryptographic signature...
+                  Verifying secure receipt...
                 </div>
               )}
 
@@ -1355,7 +1369,41 @@ const Orders = () => {
                   <span>Course:</span>
                   <strong>{selectedOrder.course}</strong>
                 </div>
+                <div className="receipt-info-row">
+                  <span>Order code:</span>
+                  <strong className="admin-order-code">
+                    {selectedOrder.group_code ||
+                      `#GRP-${String(selectedOrder.group_id).padStart(3, "0")}`}
+                  </strong>
+                </div>
               </div>
+
+              {selectedOrder.qr_payload && (
+                <div className="admin-order-qr-block">
+                  <img
+                    src={buildSignedQrUrl(selectedOrder, QR_SERVICE_BASE)}
+                    alt={`QR code for order ${selectedOrder.group_code || selectedOrder.group_id}`}
+                    className="admin-order-qr-image"
+                  />
+                  <div className="admin-order-qr-copy">
+                    <span className="admin-order-qr-label">Admin order QR</span>
+                    <strong>
+                      #GRP-{String(selectedOrder.group_id).padStart(3, "0")}
+                    </strong>
+                    <p>
+                      This is the QR stored for the order. Scan it with the QR
+                      scanner or compare it with the tailor scan.
+                    </p>
+                    <button
+                      type="button"
+                      className="admin-order-qr-action"
+                      onClick={() => navigate("/scanner")}
+                    >
+                      <QrCode size={15} /> Open QR scanner
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <table className="receipt-table">
                 <thead>

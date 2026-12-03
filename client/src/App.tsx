@@ -20,6 +20,7 @@ import Profile from "./pages/Profile";
 // Tailor Pages
 import TailorDashboard from "./pages/Tailor/TailorDashboard";
 import TailorQueue from "./pages/Tailor/TailorQueue";
+import TailorScanner from "./pages/Tailor/TailorScanner";
 import TailorReports from "./pages/Tailor/TailorReports";
 
 function App() {
@@ -50,6 +51,7 @@ function App() {
       {/* Tailor Staff Routes */}
       <Route path="/tailor-dashboard" element={<TailorDashboard />} />
       <Route path="/tailor-queue" element={<TailorQueue />} />
+      <Route path="/tailor-scanner" element={<TailorScanner />} />
       <Route path="/tailor-reports" element={<TailorReports />} />
     </Routes>
   );

@@ -754,7 +754,7 @@ table {
   }
 
   .receipt-qr-img {
-    width: min(180px, 55vw);
+    width: min(280px, 75vw);
     height: auto;
   }
 }

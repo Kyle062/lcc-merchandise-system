@@ -17,6 +17,7 @@ import {
   Layers,
   CalendarDays,
   RefreshCw,
+  QrCode,
 } from "lucide-react";
 import "./TailorDashboard.css";
 import "./TailorQueue.css";
@@ -240,6 +241,14 @@ const TailorQueue = () => {
             }
           >
             <Scissors size={20} /> <span>Work Queue</span>
+          </NavLink>
+          <NavLink
+            to="/tailor-scanner"
+            className={({ isActive }) =>
+              isActive ? "tailor-nav-item active" : "tailor-nav-item"
+            }
+          >
+            <QrCode size={20} /> <span>QR Check</span>
           </NavLink>
           <NavLink
             to="/tailor-reports"

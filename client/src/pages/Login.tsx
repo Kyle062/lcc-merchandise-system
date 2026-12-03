@@ -99,6 +99,11 @@ const Login = () => {
       localStorage.setItem("role", data.role);
       localStorage.setItem("username", data.username);
       localStorage.setItem("full_name", data.full_name || data.username);
+      if (data.profile_picture) {
+        localStorage.setItem("profile_picture", data.profile_picture);
+      } else {
+        localStorage.removeItem("profile_picture");
+      }
 
       if (data.role === "admin") navigate("/admin-dashboard");
       else if (data.role === "staff") navigate("/orders");

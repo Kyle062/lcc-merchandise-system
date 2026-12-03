@@ -29,6 +29,7 @@ import Toast from "../../components/Toast/Toast";
 import type { ToastMessage, ToastType } from "../../components/Toast/Toast";
 import ConfirmDialog from "../../components/Toast/ConfirmDialog";
 import { buildSignedQrUrl } from "../../utils/signedQr";
+import DownloadQrButton from "../../components/DownloadQrButton/DownloadQrButton";
 import RefundReceipt, {
   type RefundReceiptData,
 } from "../../components/RefundReceipt/RefundReceipt";
@@ -97,8 +98,7 @@ const TrackOrders = () => {
               group_code: item.group_code,
               status: item.status,
               order_date: item.order_date,
-              digital_signature: item.digital_signature,
-              payload_snapshot: item.payload_snapshot,
+              qr_payload: item.qr_payload,
               total_price: 0,
               items: [],
               refund_reason: item.refund_reason,
@@ -693,18 +693,22 @@ const TrackOrders = () => {
               <img
                 src={buildSignedQrUrl(selectedQR, QR_SERVICE_BASE)}
                 alt="QR code for your LCC order"
-                width={180}
-                height={180}
+                width={280}
+                height={280}
               />
             </div>
             <span
               className="qr-security-badge"
-              title="The QR code contains an encrypted digital signature for security."
-              aria-label="Cryptographically Secured (RSA-2048 & SHA-256). The QR code contains an encrypted digital signature for security."
+              title="This receipt is protected and verified by the system."
+              aria-label="Protected receipt. This receipt is protected and verified by the system."
             >
               <ShieldCheck size={16} aria-hidden="true" />
-              Cryptographically Secured (RSA-2048 &amp; SHA-256)
+              Protected receipt
             </span>
+            <DownloadQrButton
+              url={buildSignedQrUrl(selectedQR, QR_SERVICE_BASE)}
+              filename={`order-${selectedQR.group_code || selectedQR.group_id || "qr"}`}
+            />
             <button
               className="checkout-submit-btn"
               onClick={() => setSelectedQR(null)}

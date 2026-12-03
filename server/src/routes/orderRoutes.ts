@@ -10,6 +10,8 @@ import {
   getScanPreview,
   confirmScanOrder,
   verifyReceiptSignature,
+  verifyStoredReceipt,
+  compareReceiptForTailor,
   reconcileOrders,
 } from "../controllers/orderController";
 import { protect, authorize } from "../middleware/authMiddleware";
@@ -46,6 +48,19 @@ router.post(
 
 // Verify signed QR, exact payload snapshot, and replay state.
 router.post("/verify", protect, authorize(["admin", "staff"]), verifyReceiptSignature);
+router.post(
+  "/verify-stored",
+  protect,
+  authorize(["admin", "staff"]),
+  verifyStoredReceipt,
+);
+// Tailor scan compares the order QR with the exact QR kept in the admin record.
+router.post(
+  "/verify-tailor",
+  protect,
+  authorize(["tailor", "admin", "staff"]),
+  compareReceiptForTailor,
+);
 
 // Backward-compatible alias for existing clients.
 router.post(

@@ -863,12 +863,16 @@
   line-height: 1.5;
 }
 .receipt-qr-box {
+  align-self: center;
   background: white;
   border: 1px solid var(--color-border);
   border-radius: 12px;
+  display: flex;
+  justify-content: center;
+  margin: 0 auto 20px;
+  max-width: 100%;
   padding: 15px;
-  margin-bottom: 20px;
-  display: inline-block;
+  width: max-content;
 }
 .receipt-group-label {
   font-size: 14px;
@@ -877,9 +881,12 @@
   margin-bottom: 10px;
 }
 .receipt-qr-img {
-  width: 180px;
-  height: 180px;
+  display: block;
+  height: auto;
+  margin: 0 auto;
+  max-width: 100%;
   object-fit: contain;
+  width: 280px;
 }
 .receipt-done-btn {
   width: 100%;

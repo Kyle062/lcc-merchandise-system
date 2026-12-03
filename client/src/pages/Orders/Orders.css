@@ -770,6 +770,94 @@
   color: #1f2937;
 }
 
+.admin-order-code {
+  max-width: 68%;
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.admin-order-qr-block {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin-bottom: 24px;
+  padding: 16px;
+  border: 1px solid #d1fae5;
+  border-radius: 12px;
+  background: #f0fdf4;
+}
+
+.admin-order-qr-image {
+  width: 150px;
+  height: 150px;
+  flex-shrink: 0;
+  padding: 8px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.admin-order-qr-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.admin-order-qr-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #047857;
+}
+
+.admin-order-qr-copy strong {
+  color: #1f2937;
+  font-size: 13px;
+}
+
+.admin-order-qr-copy p {
+  margin: 0;
+  color: #4b5563;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.admin-order-qr-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border: 1px solid #a7f3d0;
+  border-radius: 7px;
+  background: #fff;
+  color: #047857;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-order-qr-action:hover {
+  background: #ecfdf5;
+}
+
+@media (max-width: 640px) {
+  .admin-order-qr-block {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .admin-order-qr-image {
+    width: 132px;
+    height: 132px;
+  }
+}
+
 .receipt-table {
   width: 100%;
   border-collapse: collapse;

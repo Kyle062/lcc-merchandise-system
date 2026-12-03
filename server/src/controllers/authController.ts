@@ -1,6 +1,9 @@
 import { Request, Response } from "express";
-import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
+import {
+  createSessionToken,
+  hashPassword,
+  verifyPassword,
+} from "../utils/cryptoUtils";
 import { findUserByUsername, createUser } from "../models/User";
 
 // LOGIN
@@ -10,7 +13,7 @@ export const login = async (req: Request, res: Response) => {
     const user: any = await findUserByUsername(username);
     if (!user) return res.status(401).json({ message: "Invalid credentials" });
 
-    const isMatch = await bcrypt.compare(password, user.password);
+    const isMatch = await verifyPassword(password, user.password);
 
     // ✅ TEMPORARY BYPASS FOR TAILOR TESTING
     const isTailorTest = user.username === "tailor" && password === "tailor123";
@@ -36,11 +39,7 @@ export const login = async (req: Request, res: Response) => {
       });
     }
 
-    const token = jwt.sign(
-      { id: user.id, role: user.role },
-      process.env.JWT_SECRET || "secret",
-      { expiresIn: "1d" },
-    );
+    const token = createSessionToken({ id: user.id, role: user.role });
 
     res.json({
       token,
@@ -83,7 +82,7 @@ export const register = async (req: Request, res: Response) => {
       message = "ID Verification incomplete. Admin approval required.";
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await hashPassword(password);
 
     const userId = await createUser({
       username,
@@ -121,7 +120,7 @@ export const createUserByAdmin = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Username already exists" });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await hashPassword(password);
     const userId = await createUser({
       username,
       email,

@@ -1,6 +1,37 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { deflateRawSync, inflateRawSync } from "zlib";
+import bcrypt from "bcryptjs";
+import jwt, { type JwtPayload, type SignOptions } from "jsonwebtoken";
+
+/* =========================================================================
+   CENTRAL CRYPTOGRAPHY FILE
+   Location: server/src/utils/cryptoUtils.ts
+   -------------------------------------------------------------------------
+   Every cryptographic operation used by the running system lives here.
+
+   Frontend pages never import this file and never receive the private key.
+   Pages call the backend endpoints below, and those endpoints call this file:
+
+   //Keyword(Login.tsx)-verifyPassword() checks the bcrypt password hash.
+   //Keyword(Login.tsx)-createSessionToken() issues the signed JWT.
+   //Keyword(SignUp.tsx)-hashPassword() stores bcrypt hashes, never plain text.
+   //Keyword(Users.tsx)-hashPassword() hashes admin-created account passwords.
+   //Keyword(TrackOrders.tsx)-Displays qr_payload returned by /api/orders/my-orders.
+   //Keyword(Shop.tsx)-Receives qrPayload from POST /api/orders at checkout.
+   //Keyword(Scanner.tsx)-Uploads scan text to /api/orders/verify and /scan-preview.
+   //Keyword(TailorScanner.tsx)-Sends scan text to /api/orders/verify-tailor.
+   //Keyword(Orders.tsx)-Admin receipt calls /api/orders/verify-stored.
+   //Keyword(OrderController.placeOrder)-Creates the signed encrypted envelope.
+   //Keyword(OrderController.verify/scan-preview/confirm-scan)-Opens and checks it.
+
+   QR envelope summary:
+      Canonical JSON -> SHA-256 -> deflate -> AES-256-GCM
+      AES key -> RSA-OAEP-SHA256
+      Canonical JSON -> RSA-SHA256 signature
+      QR text -> LCCQR1.<base64url envelope>
+   ========================================================================= */
 
 /* =========================================================================
    STEP 1: PERSISTED RSA KEY PAIR
@@ -68,6 +99,7 @@ const sortValue = (value: any): any => {
   return value;
 };
 
+//Keyword(OrderController.placeOrder, Scanner.tsx)-Creates the exact bytes that are hashed and signed.
 export const buildCanonicalString = (payload: any): string => {
   return JSON.stringify(sortValue(payload));
 };
@@ -104,6 +136,7 @@ export interface OrderSnapshot {
   items: OrderSnapshotItem[];
 }
 
+//Keyword(OrderController.placeOrder)-Defines the protected order fields used by every QR receipt.
 export const buildOrderSnapshot = (input: {
   group_id: number;
   group_code: string;
@@ -159,6 +192,7 @@ export const buildOrderSnapshot = (input: {
    STEP 4: SIGN / VERIFY (existing public API preserved)
    ========================================================================= */
 
+//Keyword(OrderController.placeOrder)-Signs the canonical receipt with the private RSA key.
 export const signReceipt = (data: string): string => {
   const sign = crypto.createSign("SHA256");
   sign.update(data);
@@ -166,6 +200,7 @@ export const signReceipt = (data: string): string => {
   return sign.sign(privateKey, "hex");
 };
 
+//Keyword(Scanner.tsx, TailorScanner.tsx, Orders.tsx)-Checks signatures with the public key only.
 export const verifyReceipt = (data: string, signature: string): boolean => {
   const verifyWithEncoding = (
     encoding: "hex" | "base64" | "base64url",
@@ -186,6 +221,262 @@ export const verifyReceipt = (data: string, signature: string): boolean => {
     verifyWithEncoding("base64") ||
     verifyWithEncoding("base64url")
   );
+};
+
+/* =========================================================================
+   STEP 4B: OPAQUE, ENCRYPTED QR ENVELOPE
+   -------------------------------------------------------------------------
+   A QR receipt is a self-contained envelope, not readable order JSON.
+
+   Issuing:
+     1. Canonical JSON is hashed with SHA-256.
+     2. The canonical JSON is compressed, encrypted with a fresh AES-256-GCM key,
+        and the GCM authentication tag is kept with the ciphertext.
+     3. The AES key is wrapped with RSA-2048 OAEP-SHA256 using the public key.
+     4. The canonical JSON is signed with RSA-SHA256 using the private key.
+     5. The QR carries only the opaque envelope. It has no plaintext user data.
+
+   Verifying:
+     1. RSA private key unwraps the AES key.
+     2. AES-256-GCM decrypts and authenticates the compressed payload.
+     3. SHA-256 digest and RSA-SHA256 signature are both verified.
+     4. Only the embedded group id is used to locate the stored order record.
+   ========================================================================= */
+
+const ENVELOPE_PREFIX = "LCCQR1.";
+const MAX_ENVELOPE_CHARS = 16_000;
+const AES_KEY_BYTES = 32;
+const GCM_IV_BYTES = 12;
+const GCM_TAG_BYTES = 16;
+const RSA_SIGNATURE_BYTES = 256;
+const SHA256_BYTES = 32;
+
+interface ReceiptEnvelopeBody {
+  v: number;
+  k: string;
+  i: string;
+  t: string;
+  h: string;
+  s: string;
+  d: string;
+}
+
+export interface OpenedReceiptEnvelope {
+  dataCanonical: string;
+  signature: string;
+  digest: string;
+  payload: any;
+}
+
+const toBase64Url = (value: Buffer): string => value.toString("base64url");
+
+const decodeBase64UrlPart = (value: unknown, label: string): Buffer => {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    !/^[A-Za-z0-9_-]+$/.test(value)
+  ) {
+    throw new Error(`Invalid ${label}`);
+  }
+
+  const decoded = Buffer.from(value, "base64url");
+  if (decoded.length === 0) throw new Error(`Invalid ${label}`);
+  return decoded;
+};
+
+const normalizeSignatureBytes = (signature: string): Buffer => {
+  const value = String(signature || "").trim();
+  if (!value) throw new Error("Missing receipt signature");
+
+  if (/^[0-9a-f]{512}$/i.test(value)) {
+    return Buffer.from(value, "hex");
+  }
+
+  const urlSafe = Buffer.from(value, "base64url");
+  if (urlSafe.length === RSA_SIGNATURE_BYTES) return urlSafe;
+
+  const standard = Buffer.from(value, "base64");
+  if (standard.length === RSA_SIGNATURE_BYTES) return standard;
+
+  throw new Error("Invalid receipt signature");
+};
+
+/**
+ * Wrap canonical JSON in the opaque QR envelope.
+ * `signature` is the existing RSA-SHA256 signature over `dataCanonical`.
+ */
+//Keyword(Shop.tsx, TrackOrders.tsx, Orders.tsx)-Builds the opaque QR string stored in qr_payload.
+export const buildReceiptEnvelope = (
+  dataCanonical: string,
+  signature: string,
+): string => {
+  const signatureBytes = normalizeSignatureBytes(signature);
+  const aesKey = crypto.randomBytes(AES_KEY_BYTES);
+  const iv = crypto.randomBytes(GCM_IV_BYTES);
+  const compressed = deflateRawSync(Buffer.from(dataCanonical, "utf8"), {
+    level: 9,
+  });
+
+  const cipher = crypto.createCipheriv("aes-256-gcm", aesKey, iv);
+  const ciphertext = Buffer.concat([
+    cipher.update(compressed),
+    cipher.final(),
+  ]);
+  const authTag = cipher.getAuthTag();
+
+  const wrappedKey = crypto.publicEncrypt(
+    {
+      key: publicKey,
+      padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: "sha256",
+    },
+    aesKey,
+  );
+
+  const digest = crypto
+    .createHash("sha256")
+    .update(dataCanonical, "utf8")
+    .digest();
+
+  const body: ReceiptEnvelopeBody = {
+    v: 1,
+    k: toBase64Url(wrappedKey),
+    i: toBase64Url(iv),
+    t: toBase64Url(authTag),
+    h: toBase64Url(digest),
+    s: toBase64Url(signatureBytes),
+    d: toBase64Url(ciphertext),
+  };
+
+  return `${ENVELOPE_PREFIX}${toBase64Url(
+    Buffer.from(JSON.stringify(body), "utf8"),
+  )}`;
+};
+
+/** Sign canonical JSON and return both the signature and the opaque QR envelope. */
+//Keyword(OrderController.placeOrder)-Returns both the stored signature and the QR token.
+export const createSignedReceiptEnvelope = (
+  dataCanonical: string,
+): { signature: string; qrPayload: string } => {
+  const signature = signReceipt(dataCanonical);
+  return {
+    signature,
+    qrPayload: buildReceiptEnvelope(dataCanonical, signature),
+  };
+};
+
+/**
+ * Open, decrypt, authenticate, and verify an opaque QR envelope.
+ * Any malformed, altered, truncated, or wrongly signed envelope throws.
+ */
+//Keyword(Scanner.tsx, TailorScanner.tsx, Orders.tsx)-Decrypts, authenticates, and verifies a scanned QR.
+export const openReceiptEnvelope = (rawQr: string): OpenedReceiptEnvelope => {
+  if (typeof rawQr !== "string") throw new Error("Invalid receipt");
+  const raw = rawQr.trim();
+
+  if (
+    !raw.startsWith(ENVELOPE_PREFIX) ||
+    raw.length <= ENVELOPE_PREFIX.length ||
+    raw.length > MAX_ENVELOPE_CHARS
+  ) {
+    throw new Error("Invalid receipt");
+  }
+
+  const encodedBody = raw.slice(ENVELOPE_PREFIX.length);
+  if (!/^[A-Za-z0-9_-]+$/.test(encodedBody)) {
+    throw new Error("Invalid receipt");
+  }
+
+  let body: ReceiptEnvelopeBody;
+  try {
+    body = JSON.parse(
+      Buffer.from(encodedBody, "base64url").toString("utf8"),
+    ) as ReceiptEnvelopeBody;
+  } catch {
+    throw new Error("Invalid receipt");
+  }
+
+  if (!body || body.v !== 1) throw new Error("Invalid receipt");
+
+  const wrappedKey = decodeBase64UrlPart(body.k, "wrapped key");
+  const iv = decodeBase64UrlPart(body.i, "initialization vector");
+  const authTag = decodeBase64UrlPart(body.t, "authentication tag");
+  const expectedDigest = decodeBase64UrlPart(body.h, "digest");
+  const signatureBytes = decodeBase64UrlPart(body.s, "signature");
+  const ciphertext = decodeBase64UrlPart(body.d, "ciphertext");
+
+  if (
+    wrappedKey.length !== RSA_SIGNATURE_BYTES ||
+    iv.length !== GCM_IV_BYTES ||
+    authTag.length !== GCM_TAG_BYTES ||
+    expectedDigest.length !== SHA256_BYTES ||
+    signatureBytes.length !== RSA_SIGNATURE_BYTES
+  ) {
+    throw new Error("Invalid receipt");
+  }
+
+  const aesKey = crypto.privateDecrypt(
+    {
+      key: privateKey,
+      padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+      oaepHash: "sha256",
+    },
+    wrappedKey,
+  );
+
+  if (aesKey.length !== AES_KEY_BYTES) throw new Error("Invalid receipt");
+
+  let dataCanonical: string;
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-gcm", aesKey, iv);
+    decipher.setAuthTag(authTag);
+    const compressed = Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final(),
+    ]);
+    dataCanonical = inflateRawSync(compressed, {
+      maxOutputLength: 1_000_000,
+    }).toString("utf8");
+  } catch {
+    throw new Error("Invalid receipt");
+  }
+
+  const actualDigest = crypto
+    .createHash("sha256")
+    .update(dataCanonical, "utf8")
+    .digest();
+
+  if (
+    actualDigest.length !== expectedDigest.length ||
+    !crypto.timingSafeEqual(actualDigest, expectedDigest)
+  ) {
+    throw new Error("Invalid receipt");
+  }
+
+  const signature = toBase64Url(signatureBytes);
+  if (!verifyReceipt(dataCanonical, signature)) {
+    throw new Error("Invalid receipt");
+  }
+
+  let payload: any;
+  try {
+    payload = JSON.parse(dataCanonical);
+  } catch {
+    throw new Error("Invalid receipt");
+  }
+
+  // Reject alternate but equivalent JSON spellings. The stored snapshot and QR
+  // must always use the same canonical serialization.
+  if (buildCanonicalString(payload) !== dataCanonical) {
+    throw new Error("Invalid receipt");
+  }
+
+  return {
+    dataCanonical,
+    signature,
+    digest: toBase64Url(actualDigest),
+    payload,
+  };
 };
 
 /* =========================================================================
@@ -254,6 +545,7 @@ const compareValues = (
   }
 };
 
+//Keyword(Scanner.tsx, Orders.tsx)-Shows field-level differences when a signed snapshot changes.
 export const diffSnapshots = (
   signedSnapshot: OrderSnapshot | null,
   liveSnapshot: OrderSnapshot,
@@ -276,4 +568,55 @@ export const diffSnapshots = (
     ...d,
     field: d.field.replace(/^snapshot\./, ""),
   }));
+};
+
+/* =========================================================================
+   STEP 7: AUTHENTICATION CRYPTOGRAPHY
+   -------------------------------------------------------------------------
+   Passwords use one-way bcrypt hashes. Sessions use signed JWTs. The client
+   receives only the token; signing secrets and password hashes stay on server.
+   ========================================================================= */
+
+//Keyword(Login.tsx)-Compares the submitted password with the stored bcrypt hash.
+export const verifyPassword = async (
+  plainPassword: string,
+  storedHash: string,
+): Promise<boolean> => {
+  if (!plainPassword || !storedHash) return false;
+  return bcrypt.compare(plainPassword, storedHash);
+};
+
+//Keyword(SignUp.tsx, Users.tsx)-Hashes new account passwords before database storage.
+export const hashPassword = async (plainPassword: string): Promise<string> =>
+  bcrypt.hash(plainPassword, 10);
+
+//Keyword(Login.tsx)-Issues the JWT returned by the login endpoint.
+export const createSessionToken = (
+  payload: { id: number; role: string },
+  expiresIn: SignOptions["expiresIn"] = "1d",
+): string =>
+  jwt.sign(payload, process.env.JWT_SECRET || "secret", {
+    expiresIn,
+  });
+
+//Keyword(authMiddleware.ts)-Verifies the JWT sent with every protected API call.
+export const verifySessionToken = (token: string): string | JwtPayload =>
+  jwt.verify(token, process.env.JWT_SECRET || "secret");
+
+//Keyword(OrderController.placeOrder)-Generates the public order group code.
+export const generateGroupCode = (): string => `LCC-ORDER-${crypto.randomUUID()}`;
+
+//Keyword(TailorScanner.tsx, Orders.tsx)-Compares QR copies without exposing the raw admin QR.
+export const fingerprintQrPayload = (rawQr: string): string => {
+  const value = String(rawQr || "").trim();
+  if (!value) return "";
+
+  const digest = crypto
+    .createHash("sha256")
+    .update(value, "utf8")
+    .digest("hex")
+    .slice(0, 16)
+    .toUpperCase();
+
+  return digest.match(/.{1,4}/g)?.join(" ") || digest;
 };

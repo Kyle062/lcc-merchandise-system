@@ -820,17 +820,24 @@
 }
 
 .qr-code-panel {
+  align-self: center;
   border: 1px solid #e5e7eb;
   border-radius: 8px;
-  display: inline-block;
+  display: flex;
+  justify-content: center;
   line-height: 0;
+  margin: 0 auto;
+  max-width: 100%;
   padding: 10px;
+  width: max-content;
 }
 
 .qr-code-panel img {
   display: block;
-  height: 180px;
-  width: 180px;
+  height: auto;
+  margin: 0 auto;
+  max-width: 100%;
+  width: 280px;
 }
 
 .qr-security-badge {

@@ -6,7 +6,7 @@ import {
   type ProfileUpdate,
 } from "../models/User";
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 700 * 1024;
 const IMAGE_DATA_URL = /^data:image\/(png|jpe?g|webp|gif);base64,([A-Za-z0-9+/=]+)$/;
 
 const text = (value: unknown, fallback = "") =>
@@ -81,7 +81,7 @@ export const updateMyProfile = async (req: Request, res: Response) => {
         !isValidImage(requestedPicture)
       ) {
         return res.status(400).json({
-          message: "Profile picture must be a PNG, JPG, WEBP or GIF under 5 MB.",
+          message: "Profile picture is too large. Choose a smaller image.",
         });
       } else {
         profilePicture = requestedPicture;

@@ -177,6 +177,90 @@
   color: #6b7280;
   font-size: 14px;
   margin-top: 20px;
+  line-height: 1.5;
+}
+
+.scanner-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.scanner-file-input {
+  display: none;
+}
+
+.scanner-tool-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 16px;
+  border: 1px solid #d1d5db;
+  border-radius: 9px;
+  background: #f9fafb;
+  color: #374151;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.scanner-tool-button:hover:not(:disabled) {
+  background: #f3f4f6;
+  border-color: #9ca3af;
+}
+
+.scanner-tool-button-primary {
+  background: #047857;
+  border-color: #047857;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.scanner-tool-button-primary:hover:not(:disabled) {
+  background: #065f46;
+  border-color: #065f46;
+}
+
+.scanner-tool-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.scanner-manual-form {
+  display: flex;
+  gap: 8px;
+}
+
+.scanner-manual-form input {
+  flex: 1;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 9px;
+  color: #111827;
+  font-size: 13px;
+}
+
+.scanner-manual-form input:focus {
+  outline: 2px solid rgba(4, 120, 87, 0.25);
+  border-color: #047857;
+}
+
+.scanner-order-code {
+  max-width: 70%;
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
 }
 
 .scan-diagnostic-hint {
@@ -314,5 +398,13 @@
   }
   .scanner-help-text {
     font-size: 12px;
+  }
+
+  .scanner-manual-form {
+    flex-direction: column;
+  }
+
+  .scanner-tool-button {
+    width: 100%;
   }
 }

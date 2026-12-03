@@ -23,6 +23,73 @@ import type { ToastMessage, ToastType } from "../components/Toast/Toast";
 
 const API_URL = API_BASE;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_STORED_IMAGE_BYTES = 700 * 1024;
+const MAX_IMAGE_DIMENSION = 512;
+
+const compressProfileImage = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const image = new Image();
+
+    image.onload = () => {
+      try {
+        const scale = Math.min(
+          1,
+          MAX_IMAGE_DIMENSION / Math.max(image.width, image.height),
+        );
+        const width = Math.max(1, Math.round(image.width * scale));
+        const height = Math.max(1, Math.round(image.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+
+        const context = canvas.getContext("2d");
+        if (!context) {
+          URL.revokeObjectURL(objectUrl);
+          reject(new Error("This browser cannot process the image."));
+          return;
+        }
+
+        // JPEG has no transparency, so paint a neutral background first.
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, width, height);
+        context.drawImage(image, 0, 0, width, height);
+
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (!blob) {
+              reject(new Error("Could not prepare that image."));
+              return;
+            }
+            if (blob.size > MAX_STORED_IMAGE_BYTES) {
+              reject(
+                new Error("That image is still too large. Choose a smaller photo."),
+              );
+              return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ""));
+            reader.onerror = () =>
+              reject(new Error("Could not read that image."));
+            reader.readAsDataURL(blob);
+          },
+          "image/jpeg",
+          0.82,
+        );
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error("Could not process that image."));
+      }
+    };
+
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Could not read that image."));
+    };
+    image.src = objectUrl;
+  });
 
 type ProfileData = {
   id: number;
@@ -152,51 +219,10 @@ const Profile = () => {
     setForm((prev) => ({ ...prev, [field]: event.target.value }));
   };
 
-  const handlePictureChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    if (!file.type.startsWith("image/")) {
-      showToast("warning", "Invalid file", "Choose an image file.");
-      return;
-    }
-
-    if (file.size > MAX_IMAGE_BYTES) {
-      showToast("warning", "Image too large", "Choose an image under 5 MB.");
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      setPicture(String(reader.result || ""));
-      setSaved(false);
-      setError("");
-    };
-    reader.onerror = () => {
-      showToast("error", "Upload failed", "Could not read that image.");
-    };
-    reader.readAsDataURL(file);
-    event.target.value = "";
-  };
-
-  const handleRemovePicture = () => {
-    setPicture(null);
-    setSaved(false);
-    setError("");
-  };
-
-  const handleReset = () => {
-    setForm({
-      username: profile.username || "",
-      email: profile.email || "",
-    });
-    setPicture(profile.profile_picture || null);
-    setSaved(false);
-    setError("");
-  };
-
-  const handleSave = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const persistProfile = async (
+    nextPicture: string | null,
+    successTitle: string,
+  ) => {
     if (saving) return;
 
     setSaving(true);
@@ -214,7 +240,7 @@ const Profile = () => {
         body: JSON.stringify({
           username: form.username,
           email: form.email,
-          profile_picture: picture,
+          profile_picture: nextPicture,
         }),
       });
 
@@ -234,13 +260,64 @@ const Profile = () => {
 
       applyProfile(data.user as ProfileData);
       setSaved(true);
-      showToast("success", "Profile saved", data.message);
+      showToast("success", successTitle, data.message);
     } catch (err: any) {
       setError(err.message || "Unable to save your profile.");
       showToast("error", "Save failed", err.message);
     } finally {
       setSaving(false);
     }
+  };
+
+  const handlePictureChange = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      showToast("warning", "Invalid file", "Choose an image file.");
+      return;
+    }
+
+    if (file.size > MAX_IMAGE_BYTES) {
+      showToast("warning", "Image too large", "Choose an image under 5 MB.");
+      return;
+    }
+
+    event.target.value = "";
+
+    try {
+      const prepared = await compressProfileImage(file);
+      setPicture(prepared);
+      await persistProfile(prepared, "Photo saved");
+    } catch (err: any) {
+      showToast(
+        "error",
+        "Upload failed",
+        err?.message || "Could not prepare that image.",
+      );
+    }
+  };
+
+  const handleRemovePicture = async () => {
+    setPicture(null);
+    await persistProfile(null, "Photo removed");
+  };
+
+  const handleReset = () => {
+    setForm({
+      username: profile.username || "",
+      email: profile.email || "",
+    });
+    setPicture(profile.profile_picture || null);
+    setSaved(false);
+    setError("");
+  };
+
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await persistProfile(picture, "Profile saved");
   };
 
   const handleLogout = () => {
@@ -359,6 +436,7 @@ const Profile = () => {
                       type="file"
                       accept="image/png,image/jpeg,image/webp,image/gif"
                       onChange={handlePictureChange}
+                      disabled={saving}
                     />
                   </label>
                 </div>
@@ -503,7 +581,7 @@ const Profile = () => {
                       type="button"
                       className="profile-remove-btn"
                       onClick={handleRemovePicture}
-                      disabled={!picture}
+                      disabled={!picture || saving}
                     >
                       <Trash2 size={16} /> Remove photo
                     </button>

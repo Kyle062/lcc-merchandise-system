@@ -16,5 +16,21 @@ ALTER TABLE order_groups
   MODIFY digital_signature TEXT NULL,
   MODIFY payload_snapshot LONGTEXT NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uk_order_groups_group_code
-  ON order_groups (group_code);
+-- MariaDB 10.4 does not support CREATE INDEX IF NOT EXISTS.
+SET @has_group_code_unique = (
+  SELECT COUNT(*)
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE()
+    AND table_name = 'order_groups'
+    AND index_name = 'uk_order_groups_group_code'
+);
+
+SET @add_group_code_unique = IF(
+  @has_group_code_unique = 0,
+  'CREATE UNIQUE INDEX uk_order_groups_group_code ON order_groups (group_code)',
+  'SELECT 1'
+);
+
+PREPARE add_group_code_unique_stmt FROM @add_group_code_unique;
+EXECUTE add_group_code_unique_stmt;
+DEALLOCATE PREPARE add_group_code_unique_stmt;
