@@ -1,8 +1,10 @@
 from flask import Flask, request, jsonify, send_file   # Flask core: app, query params, JSON responses, file streaming
 from flask_cors import CORS                            # Enables cross-origin requests from the frontend
 import qrcode                                          # QR code generator library
-from qrcode.constants import ERROR_CORRECT_L           # Compact QR error-correction level
+from qrcode.constants import ERROR_CORRECT_Q           # Higher error-correction for blurry/screen-rendered QRs
 import io                                              # In-memory byte streams (used for the image buffer)
+
+from qr_recognition import recognize_qr_from_bytes
 
 app = Flask(__name__)                                  # Creates the Flask application instance
 CORS(app, resources={r"/*": {"origins": "*"}})         # Allow ALL origins on ALL routes (dev-friendly, lock down in prod)
@@ -35,8 +37,8 @@ def generate_qr():
 
     qr = qrcode.QRCode(
         version=None,                                  # Auto-select the smallest QR version that fits
-        error_correction=ERROR_CORRECT_L,              # Error correction level L for compact receipts
-        box_size=10,                                   # Pixels per QR module
+        error_correction=ERROR_CORRECT_Q,              # Error correction level Q for blurry/screen-rendered QRs
+        box_size=12,                                   # Pixels per QR module
         border=4,                                      # Quiet zone border (4 modules, standard minimum)
     )
     qr.add_data(qr_text)
@@ -49,6 +51,25 @@ def generate_qr():
     buf.seek(0)                                        # ⚠️ Rewind to start — required, else 0 bytes are sent
 
     return send_file(buf, mimetype="image/png")        # Stream the PNG buffer back as the response
+
+
+# ─────────────────────────────────────────────
+# ROUTE: /recognize-qr (POST)
+# Input: multipart image named `image` (or `file`) or raw image bytes.
+# Output: recognized QR text, normalized corner/bounding-box coordinates.
+# This route never validates or decrypts LCC order data; Node verifies that.
+# ─────────────────────────────────────────────
+@app.route("/recognize-qr", methods=["POST"])
+def recognize_qr():
+    uploaded = request.files.get("image") or request.files.get("file")
+    image_bytes = uploaded.read() if uploaded else request.get_data()
+
+    result = recognize_qr_from_bytes(image_bytes)
+    if result is None:
+        return jsonify({"recognized": False, "qr_text": None, "bounds": None, "points": []})
+
+    result["source"] = "opencv"
+    return jsonify(result)
 
 
 # Starts the server on all interfaces so a phone on the same WiFi can reach it

@@ -1,4 +1,4 @@
-import { API_BASE } from "../../config/api";
+import { API_BASE, QR_SERVICE_BASE } from "../../config/api";
 import React, { useCallback, useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -29,7 +29,10 @@ import {
   getQrScanConfig,
   scanQrImageFile,
   startQrCamera,
+  type QrDetectionBounds,
 } from "../../utils/qrScanner";
+import { buildSignedQrUrl } from "../../utils/signedQr";
+import DownloadQrButton from "../../components/DownloadQrButton/DownloadQrButton";
 
 type ScanDiagnostic = {
   code: string;
@@ -52,6 +55,7 @@ const Scanner = () => {
   const [previewUser, setPreviewUser] = useState<any>(null);
   const [editedItems, setEditedItems] = useState<any[]>([]);
   const [manualQr, setManualQr] = useState("");
+  const [detectedBox, setDetectedBox] = useState<QrDetectionBounds | null>(null);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const showToast = (type: ToastType, title: string, message?: string) => {
@@ -203,6 +207,9 @@ const Scanner = () => {
         config: getQrScanConfig(),
         onScan: (decodedText: string) => {
           void processScan(decodedText);
+        },
+        onDetect: (detection) => {
+          setDetectedBox(detection?.bounds || null);
         },
       });
       scannerRef.current = html5Qrcode;
@@ -700,13 +707,28 @@ const Scanner = () => {
               {!previewData && !scanError && !loading && !successData && (
                 <div className="scanner-overlay">
                   <div className="dimmed-background" />
-                  <div className="scan-box">
-                    <div className="corner top-left" />
-                    <div className="corner top-right" />
-                    <div className="corner bottom-left" />
-                    <div className="corner bottom-right" />
-                    <div className="laser-line" />
-                  </div>
+                  {!detectedBox && (
+                    <div className="scan-box">
+                      <div className="corner top-left" />
+                      <div className="corner top-right" />
+                      <div className="corner bottom-left" />
+                      <div className="corner bottom-right" />
+                      <div className="laser-line" />
+                    </div>
+                  )}
+                  {detectedBox && (
+                    <div
+                      className="qr-detected-box"
+                      style={{
+                        left: `${detectedBox.x * 100}%`,
+                        top: `${detectedBox.y * 100}%`,
+                        width: `${detectedBox.width * 100}%`,
+                        height: `${detectedBox.height * 100}%`,
+                      }}
+                    >
+                      <span className="qr-detected-label">QR recognized</span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -833,8 +855,8 @@ const Scanner = () => {
               )}
             </div>
             <p className="scanner-help-text">
-              Align the QR code inside the green corners. If the camera cannot
-              read it, upload a QR image or paste the QR text.
+Keep the full QR in view. Alignment is flexible. If the camera cannot read
+it, upload a QR image or paste the QR text.
             </p>
 
             <div className="scanner-tools">
@@ -940,6 +962,14 @@ const Scanner = () => {
                   </strong>
                 </div>
               </div>
+
+              <DownloadQrButton
+                url={buildSignedQrUrl(
+                  { qr_payload: verifiedQrRef.current || "" },
+                  QR_SERVICE_BASE,
+                )}
+                filename={`order-${previewData.group_code || previewData.id || "qr"}`}
+              />
 
               <table className="receipt-table">
                 <thead>

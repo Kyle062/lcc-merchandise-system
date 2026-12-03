@@ -898,6 +898,7 @@ export const compareReceiptForTailor = async (req: Request, res: Response) => {
       },
       scannedFingerprint: fingerprintQrPayload(rawQr),
       adminFingerprint: fingerprintQrPayload(adminQr),
+      adminQrPayload: adminQr,
       items: snapshot.items || [],
     });
   } catch (error: any) {

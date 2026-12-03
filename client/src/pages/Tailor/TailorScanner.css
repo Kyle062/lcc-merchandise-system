@@ -325,6 +325,51 @@
   overflow-wrap: anywhere;
 }
 
+.tailor-scan-admin-qr {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f9fafb;
+}
+
+.tailor-scan-admin-qr img {
+  width: 132px;
+  height: 132px;
+  padding: 6px;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.tailor-scan-admin-qr > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tailor-scan-admin-qr span {
+  color: #6b7280;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tailor-scan-admin-qr strong {
+  color: #1f2937;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.tailor-scan-admin-qr .download-qr-button {
+  width: 100%;
+  margin: 4px 0 0;
+}
+
 .tailor-scan-order-meta {
   display: grid;
   grid-template-columns: 1.5fr 1fr 0.8fr 0.8fr;
@@ -455,8 +500,15 @@
   }
 
   .tailor-scan-fingerprints,
-  .tailor-scan-order-meta {
+  .tailor-scan-order-meta,
+  .tailor-scan-admin-qr {
     grid-template-columns: 1fr;
+  }
+
+  .tailor-scan-admin-qr img {
+    width: 150px;
+    height: 150px;
+    justify-self: center;
   }
 
   .tailor-scan-order-meta {

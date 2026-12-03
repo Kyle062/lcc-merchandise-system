@@ -38,6 +38,7 @@ import RefundReceipt, {
 } from "../../components/RefundReceipt/RefundReceipt";
 import { getBlockedGroupIds } from "../../utils/blockedOrders";
 import { buildSignedQrUrl } from "../../utils/signedQr";
+import DownloadQrButton from "../../components/DownloadQrButton/DownloadQrButton";
 
 interface OrderGroup {
   group_id: number;
@@ -1394,6 +1395,10 @@ const Orders = () => {
                       This is the QR stored for the order. Scan it with the QR
                       scanner or compare it with the tailor scan.
                     </p>
+                    <DownloadQrButton
+                      url={buildSignedQrUrl(selectedOrder, QR_SERVICE_BASE)}
+                      filename={`order-${selectedOrder.group_code || selectedOrder.group_id || "qr"}`}
+                    />
                     <button
                       type="button"
                       className="admin-order-qr-action"

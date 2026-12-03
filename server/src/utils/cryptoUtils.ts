@@ -12,25 +12,9 @@ import jwt, { type JwtPayload, type SignOptions } from "jsonwebtoken";
    Every cryptographic operation used by the running system lives here.
 
    Frontend pages never import this file and never receive the private key.
-   Pages call the backend endpoints below, and those endpoints call this file:
-
-   //Keyword(Login.tsx)-verifyPassword() checks the bcrypt password hash.
-   //Keyword(Login.tsx)-createSessionToken() issues the signed JWT.
-   //Keyword(SignUp.tsx)-hashPassword() stores bcrypt hashes, never plain text.
-   //Keyword(Users.tsx)-hashPassword() hashes admin-created account passwords.
-   //Keyword(TrackOrders.tsx)-Displays qr_payload returned by /api/orders/my-orders.
-   //Keyword(Shop.tsx)-Receives qrPayload from POST /api/orders at checkout.
-   //Keyword(Scanner.tsx)-Uploads scan text to /api/orders/verify and /scan-preview.
-   //Keyword(TailorScanner.tsx)-Sends scan text to /api/orders/verify-tailor.
-   //Keyword(Orders.tsx)-Admin receipt calls /api/orders/verify-stored.
-   //Keyword(OrderController.placeOrder)-Creates the signed encrypted envelope.
-   //Keyword(OrderController.verify/scan-preview/confirm-scan)-Opens and checks it.
-
-   QR envelope summary:
-      Canonical JSON -> SHA-256 -> deflate -> AES-256-GCM
-      AES key -> RSA-OAEP-SHA256
-      Canonical JSON -> RSA-SHA256 signature
-      QR text -> LCCQR1.<base64url envelope>
+   Pages call backend endpoints; those endpoints call this file.
+   Per-function comments below use:
+      //Keyword(Page/endpoint)-definition; Crypto: algorithm and purpose.
    ========================================================================= */
 
 /* =========================================================================
@@ -45,6 +29,7 @@ const KEYS_DIR = path.join(process.cwd(), "keys");
 const PRIVATE_KEY_PATH = path.join(KEYS_DIR, "private.pem");
 const PUBLIC_KEY_PATH = path.join(KEYS_DIR, "public.pem");
 
+//Keyword(server startup, OrderController, auth cryptography)-Loads or creates persistent RSA keys; Crypto: RSA-2048, PKCS8 private key, SPKI public key, file mode 0600; private key stays server-side.
 const ensureKeysExist = (): { privateKey: string; publicKey: string } => {
   if (!fs.existsSync(KEYS_DIR)) {
     fs.mkdirSync(KEYS_DIR, { recursive: true });
@@ -86,6 +71,7 @@ const { privateKey, publicKey } = ensureKeysExist();
    ALWAYS produces the same string. Critical for signing.
    ========================================================================= */
 
+//Keyword(buildCanonicalString)-Recursively sorts keys before signing; Crypto: no primitive, deterministic canonicalization support.
 const sortValue = (value: any): any => {
   if (Array.isArray(value)) return value.map(sortValue);
   if (value && typeof value === "object" && !(value instanceof Date)) {
@@ -99,7 +85,7 @@ const sortValue = (value: any): any => {
   return value;
 };
 
-//Keyword(OrderController.placeOrder, Scanner.tsx)-Creates the exact bytes that are hashed and signed.
+//Keyword(OrderController.placeOrder, Scanner.tsx, Orders.tsx)-Creates exact bytes for signing and verification; Crypto: recursive key sort + JSON, then SHA-256 digest inside RSA-SHA256; no whitespace.
 export const buildCanonicalString = (payload: any): string => {
   return JSON.stringify(sortValue(payload));
 };
@@ -136,7 +122,7 @@ export interface OrderSnapshot {
   items: OrderSnapshotItem[];
 }
 
-//Keyword(OrderController.placeOrder)-Defines the protected order fields used by every QR receipt.
+//Keyword(OrderController.placeOrder, ensureGroupQrPayload, Scanner.tsx)-Defines protected fields before signing; Crypto: no primitive; output is canonicalized, hashed, signed, encrypted.
 export const buildOrderSnapshot = (input: {
   group_id: number;
   group_code: string;
@@ -192,7 +178,7 @@ export const buildOrderSnapshot = (input: {
    STEP 4: SIGN / VERIFY (existing public API preserved)
    ========================================================================= */
 
-//Keyword(OrderController.placeOrder)-Signs the canonical receipt with the private RSA key.
+//Keyword(OrderController.placeOrder, ensureGroupQrPayload, orderController.createSignedReceiptEnvelope)-Signs exact canonical JSON; Crypto: RSA-SHA256, RSASSA-PKCS1-v1.5 padding, RSA-2048 private key, SHA-256 digest, hex signature.
 export const signReceipt = (data: string): string => {
   const sign = crypto.createSign("SHA256");
   sign.update(data);
@@ -200,7 +186,7 @@ export const signReceipt = (data: string): string => {
   return sign.sign(privateKey, "hex");
 };
 
-//Keyword(Scanner.tsx, TailorScanner.tsx, Orders.tsx)-Checks signatures with the public key only.
+//Keyword(Scanner.tsx POST /api/orders/verify, TailorScanner.tsx POST /api/orders/verify-tailor, Orders.tsx POST /api/orders/verify-stored, orderController.verifySignedReceiptAgainstGroup)-Checks signatures with public key only; Crypto: RSA-SHA256, RSASSA-PKCS1-v1.5, RSA-2048 public key, hex/base64/base64url signature.
 export const verifyReceipt = (data: string, signature: string): boolean => {
   const verifyWithEncoding = (
     encoding: "hex" | "base64" | "base64url",
@@ -268,8 +254,10 @@ export interface OpenedReceiptEnvelope {
   payload: any;
 }
 
+//Keyword(buildReceiptEnvelope, openReceiptEnvelope, orderController)-Encodes binary envelope/signature fields; Crypto: base64url without padding.
 const toBase64Url = (value: Buffer): string => value.toString("base64url");
 
+//Keyword(openReceiptEnvelope)-Validates and decodes an opaque QR field; Crypto: base64url; rejects invalid characters/empty fields.
 const decodeBase64UrlPart = (value: unknown, label: string): Buffer => {
   if (
     typeof value !== "string" ||
@@ -284,6 +272,7 @@ const decodeBase64UrlPart = (value: unknown, label: string): Buffer => {
   return decoded;
 };
 
+//Keyword(buildReceiptEnvelope)-Accepts existing signature encodings and stores signature bytes in envelope; Crypto: 256-byte RSA-SHA256 signature; hex/base64/base64url.
 const normalizeSignatureBytes = (signature: string): Buffer => {
   const value = String(signature || "").trim();
   if (!value) throw new Error("Missing receipt signature");
@@ -305,7 +294,7 @@ const normalizeSignatureBytes = (signature: string): Buffer => {
  * Wrap canonical JSON in the opaque QR envelope.
  * `signature` is the existing RSA-SHA256 signature over `dataCanonical`.
  */
-//Keyword(Shop.tsx, TrackOrders.tsx, Orders.tsx)-Builds the opaque QR string stored in qr_payload.
+//Keyword(orderController.createSignedReceiptEnvelope, Shop.tsx, TrackOrders.tsx, Orders.tsx)-Builds opaque QR stored in qr_payload; Crypto: raw-DEFLATE-9; random AES-256-GCM key/IV/tag; RSA-OAEP-SHA256 key wrap; SHA-256 digest; base64url; LCCQR1.
 export const buildReceiptEnvelope = (
   dataCanonical: string,
   signature: string,
@@ -354,7 +343,7 @@ export const buildReceiptEnvelope = (
 };
 
 /** Sign canonical JSON and return both the signature and the opaque QR envelope. */
-//Keyword(OrderController.placeOrder)-Returns both the stored signature and the QR token.
+//Keyword(OrderController.placeOrder, ensureGroupQrPayload)-Returns stored RSA-SHA256 signature + opaque QR token; Crypto: sign canonical JSON first, then AES-256-GCM encrypt + RSA-OAEP-SHA256 wrap AES key.
 export const createSignedReceiptEnvelope = (
   dataCanonical: string,
 ): { signature: string; qrPayload: string } => {
@@ -369,7 +358,7 @@ export const createSignedReceiptEnvelope = (
  * Open, decrypt, authenticate, and verify an opaque QR envelope.
  * Any malformed, altered, truncated, or wrongly signed envelope throws.
  */
-//Keyword(Scanner.tsx, TailorScanner.tsx, Orders.tsx)-Decrypts, authenticates, and verifies a scanned QR.
+//Keyword(Scanner.tsx POST /api/orders/verify + /scan-preview + /confirm-scan, TailorScanner.tsx POST /api/orders/verify-tailor, Orders.tsx POST /api/orders/verify-stored)-Decrypts/authenticates/verifies scanned QR; Crypto: base64url; RSA-OAEP-SHA256 unwrap; AES-256-GCM decrypt/tag; raw-DEFLATE inflate; SHA-256 timingSafeEqual; RSA-SHA256 verify; canonical JSON; orderController checks DB snapshot.
 export const openReceiptEnvelope = (rawQr: string): OpenedReceiptEnvelope => {
   if (typeof rawQr !== "string") throw new Error("Invalid receipt");
   const raw = rawQr.trim();
@@ -493,6 +482,7 @@ export interface SnapshotDiff {
   current: any;
 }
 
+//Keyword(diffSnapshots)-Compares original signed snapshot with current snapshot; Crypto: no primitive; numeric/string/null normalization.
 const compareValues = (
   pathStr: string,
   a: any,
@@ -545,7 +535,7 @@ const compareValues = (
   }
 };
 
-//Keyword(Scanner.tsx, Orders.tsx)-Shows field-level differences when a signed snapshot changes.
+//Keyword(Scanner.tsx, Orders.tsx)-Shows field-level differences when a signed snapshot changes; Crypto: no primitive; no current active caller in server routes.
 export const diffSnapshots = (
   signedSnapshot: OrderSnapshot | null,
   liveSnapshot: OrderSnapshot,
@@ -577,7 +567,7 @@ export const diffSnapshots = (
    receives only the token; signing secrets and password hashes stay on server.
    ========================================================================= */
 
-//Keyword(Login.tsx)-Compares the submitted password with the stored bcrypt hash.
+//Keyword(Login.tsx POST /api/auth/login)-Compares submitted password with stored hash; Crypto: bcrypt compare against one-way bcrypt hash.
 export const verifyPassword = async (
   plainPassword: string,
   storedHash: string,
@@ -586,11 +576,11 @@ export const verifyPassword = async (
   return bcrypt.compare(plainPassword, storedHash);
 };
 
-//Keyword(SignUp.tsx, Users.tsx)-Hashes new account passwords before database storage.
+//Keyword(SignUp.tsx POST /api/auth/register, Users.tsx POST /api/users, authController.createUserByAdmin)-Hashes new account passwords before DB storage; Crypto: bcrypt cost 10, one-way, not reversible.
 export const hashPassword = async (plainPassword: string): Promise<string> =>
   bcrypt.hash(plainPassword, 10);
 
-//Keyword(Login.tsx)-Issues the JWT returned by the login endpoint.
+//Keyword(Login.tsx POST /api/auth/login)-Issues JWT returned by login; Crypto: JWT signed token, HS256 by jsonwebtoken default, payload id/role, expiry 1d, JWT_SECRET env or secret fallback.
 export const createSessionToken = (
   payload: { id: number; role: string },
   expiresIn: SignOptions["expiresIn"] = "1d",
@@ -599,14 +589,14 @@ export const createSessionToken = (
     expiresIn,
   });
 
-//Keyword(authMiddleware.ts)-Verifies the JWT sent with every protected API call.
+//Keyword(authMiddleware.protect, every protected API page/endpoint)-Verifies JWT Authorization Bearer token; Crypto: JWT verification, HS256 by jsonwebtoken default, same JWT_SECRET env or secret fallback; expiry checked.
 export const verifySessionToken = (token: string): string | JwtPayload =>
   jwt.verify(token, process.env.JWT_SECRET || "secret");
 
-//Keyword(OrderController.placeOrder)-Generates the public order group code.
+//Keyword(OrderController.placeOrder)-Generates public non-sequential order code; Crypto: crypto.randomUUID cryptographically secure randomness; not a digital signature.
 export const generateGroupCode = (): string => `LCC-ORDER-${crypto.randomUUID()}`;
 
-//Keyword(TailorScanner.tsx, Orders.tsx)-Compares QR copies without exposing the raw admin QR.
+//Keyword(TailorScanner.tsx POST /api/orders/verify-tailor, Orders.tsx)-Compares QR copies without exposing raw admin QR; Crypto: SHA-256 UTF-8, lowercase hex truncated to first 16 chars, uppercase + 4-char grouping; display only, not full authentication.
 export const fingerprintQrPayload = (rawQr: string): string => {
   const value = String(rawQr || "").trim();
   if (!value) return "";

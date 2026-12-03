@@ -1,4 +1,4 @@
-import { API_BASE } from "../../config/api";
+import { API_BASE, QR_SERVICE_BASE } from "../../config/api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
@@ -26,7 +26,10 @@ import {
   getQrScanConfig,
   scanQrImageFile,
   startQrCamera,
+  type QrDetectionBounds,
 } from "../../utils/qrScanner";
+import { buildSignedQrUrl } from "../../utils/signedQr";
+import DownloadQrButton from "../../components/DownloadQrButton/DownloadQrButton";
 
 type TailorCompareItem = {
   product_id: number;
@@ -52,6 +55,7 @@ type TailorCompareResult = {
   };
   scannedFingerprint: string;
   adminFingerprint: string;
+  adminQrPayload: string;
   items: TailorCompareItem[];
 };
 
@@ -65,6 +69,7 @@ const TailorScanner = () => {
   const [manualQr, setManualQr] = useState("");
   const [result, setResult] = useState<TailorCompareResult | null>(null);
   const [invalidMessage, setInvalidMessage] = useState<string | null>(null);
+  const [detectedBox, setDetectedBox] = useState<QrDetectionBounds | null>(null);
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const scannerStartIdRef = useRef(0);
@@ -165,6 +170,9 @@ const TailorScanner = () => {
         config: getQrScanConfig(),
         onScan: (decodedText: string) => {
           void decodeAndCompare(decodedText);
+        },
+        onDetect: (detection) => {
+          setDetectedBox(detection?.bounds || null);
         },
       });
       scannerRef.current = html5Qrcode;
@@ -344,7 +352,7 @@ const TailorScanner = () => {
               <div className="tailor-scanner-card-head">
                 <div>
                   <h2>Scan order QR</h2>
-                  <p>Hold the student QR inside the frame.</p>
+                  <p>Keep full QR in view. Alignment is flexible.</p>
                 </div>
                 <QrCode size={24} color="#d97706" />
               </div>
@@ -355,13 +363,28 @@ const TailorScanner = () => {
                 {!result && !processing && !invalidMessage && (
                   <div className="scanner-overlay">
                     <div className="dimmed-background" />
-                    <div className="scan-box">
-                      <div className="corner top-left" />
-                      <div className="corner top-right" />
-                      <div className="corner bottom-left" />
-                      <div className="corner bottom-right" />
-                      <div className="laser-line" />
-                    </div>
+                    {!detectedBox && (
+                      <div className="scan-box">
+                        <div className="corner top-left" />
+                        <div className="corner top-right" />
+                        <div className="corner bottom-left" />
+                        <div className="corner bottom-right" />
+                        <div className="laser-line" />
+                      </div>
+                    )}
+                    {detectedBox && (
+                      <div
+                        className="qr-detected-box"
+                        style={{
+                          left: `${detectedBox.x * 100}%`,
+                          top: `${detectedBox.y * 100}%`,
+                          width: `${detectedBox.width * 100}%`,
+                          height: `${detectedBox.height * 100}%`,
+                        }}
+                      >
+                        <span className="qr-detected-label">QR recognized</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -492,6 +515,29 @@ const TailorScanner = () => {
                       <code>{result.adminFingerprint || "Not stored"}</code>
                     </div>
                   </div>
+
+                  {result.adminQrPayload && (
+                    <div className="tailor-scan-admin-qr">
+                      <img
+                        src={buildSignedQrUrl(
+                          { qr_payload: result.adminQrPayload },
+                          QR_SERVICE_BASE,
+                        )}
+                        alt={`Admin QR for order ${result.group_code}`}
+                      />
+                      <div>
+                        <span>Admin order QR</span>
+                        <strong>{result.group_code}</strong>
+                        <DownloadQrButton
+                          url={buildSignedQrUrl(
+                            { qr_payload: result.adminQrPayload },
+                            QR_SERVICE_BASE,
+                          )}
+                          filename={`order-${result.group_code || result.group_id}`}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <div className="tailor-scan-order-meta">
                     <div>
