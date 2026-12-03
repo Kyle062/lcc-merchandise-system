@@ -23,10 +23,7 @@ import "./Scanner.css";
 import logo from "../../assets/images/LCClogo1.png";
 import Toast from "../../components/Toast/Toast";
 import type { ToastMessage, ToastType } from "../../components/Toast/Toast";
-import {
-  blockOrderGroup,
-  isGroupBlocked,
-} from "../../utils/blockedOrders";
+import { isGroupBlocked } from "../../utils/blockedOrders";
 
 type ScanDiagnostic = {
   code: string;
@@ -59,6 +56,7 @@ const Scanner = () => {
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const isProcessingRef = useRef(false);
   const previewOpenRef = useRef(false);
+  const verifiedQrRef = useRef<string | null>(null);
 
   const getQrBoxSize = () => {
     const width = typeof window === "undefined" ? 280 : window.innerWidth;
@@ -88,6 +86,13 @@ const Scanner = () => {
           message,
           hint: "This order has already been processed. Do not scan it again.",
         };
+      case "INVALID_RECEIPT":
+        return {
+          code: "INVALID_RECEIPT",
+          title: "Security Alert",
+          message,
+          hint: "Scan an unaltered signed receipt.",
+        };
       case "INVALID_ORDER":
         return {
           code: "INVALID_ORDER",
@@ -114,7 +119,7 @@ const Scanner = () => {
           code: "UNSUPPORTED_QR",
           title: "Unsupported QR",
           message,
-          hint: "Expected an LCC-ORDER receipt QR code.",
+          hint: "Expected a signed LCC-ORDER receipt QR code.",
         };
       default:
         return {
@@ -162,31 +167,67 @@ const Scanner = () => {
   };
 
   const startScanner = useCallback(async () => {
+    if (previewOpenRef.current) return;
+
     const precheck = await getCameraPrecheck();
     if (precheck) {
       showScanDiagnostic(precheck);
       return;
     }
 
+    const readerEl = document.getElementById("reader");
+    if (!readerEl) return;
+
     try {
-      if (scannerRef.current && scannerRef.current.isScanning) {
-        await scannerRef.current.stop();
-        await scannerRef.current.clear();
+      if (scannerRef.current) {
+        try {
+          if (scannerRef.current.isScanning) {
+            await scannerRef.current.stop();
+          }
+          scannerRef.current.clear();
+        } catch {
+          // Ignore stale scanner cleanup errors and recreate below.
+        }
+        scannerRef.current = null;
       }
+
+      readerEl.innerHTML = "";
       const html5Qrcode = new Html5Qrcode("reader");
       const qrBoxSize = getQrBoxSize();
       scannerRef.current = html5Qrcode;
       clearScanDiagnostic();
-      await html5Qrcode.start(
-        { facingMode: "environment" },
-        {
-          fps: 30,
-          qrbox: { width: qrBoxSize, height: qrBoxSize },
-          aspectRatio: 1.0,
-        },
-        (decodedText) => processScan(decodedText),
-        () => {},
-      );
+
+      const config = {
+        fps: 10,
+        qrbox: { width: qrBoxSize, height: qrBoxSize },
+        aspectRatio: 1.0,
+      };
+
+      const onScan = (decodedText: string) => processScan(decodedText);
+      try {
+        await html5Qrcode.start(
+          { facingMode: "environment" },
+          config,
+          onScan,
+          () => {},
+        );
+      } catch {
+        try {
+          if (html5Qrcode.isScanning) await html5Qrcode.stop();
+          html5Qrcode.clear();
+        } catch {
+          // ignore
+        }
+        readerEl.innerHTML = "";
+        const fallbackScanner = new Html5Qrcode("reader");
+        scannerRef.current = fallbackScanner;
+        await fallbackScanner.start(
+          { facingMode: "user" },
+          config,
+          onScan,
+          () => {},
+        );
+      }
     } catch (err: any) {
       const name = String(err?.name || "");
       const message = String(err?.message || "Camera could not be started.");
@@ -242,96 +283,71 @@ const Scanner = () => {
       }
     };
   }, [startScanner]);
-
   const processScan = async (decodedText: string) => {
-    const groupIdMatch = decodedText.match(/LCC-ORDER-(\d+)/);
-    if (!groupIdMatch) {
-      showScanDiagnostic({
-        code: "UNSUPPORTED_QR",
-        title: "Unsupported QR",
-        message: "That code is not an LCC order receipt.",
-        hint: "Scan the QR printed on a student's LCC order receipt.",
-      });
-      showToast("error", "Unsupported QR", "Expected an LCC-ORDER receipt.");
-      return;
-    }
-
-    const groupId = groupIdMatch[1];
-
-    if (isGroupBlocked(Number(groupId))) {
-      showScanDiagnostic({
-        code: "BLOCKED_RECEIPT",
-        title: "Blocked Receipt",
-        message:
-          "This receipt was previously flagged as tampered and is blocked.",
-        hint: "Escalate to an administrator. It will not appear in Order Management.",
-      });
-      showToast(
-        "error",
-        "Blocked Receipt",
-        "Tampered receipts cannot be processed.",
-      );
-      return;
-    }
-
+    if (!decodedText || decodedText.trim().length === 0) return;
     if (isProcessingRef.current || previewOpenRef.current) return;
     isProcessingRef.current = true;
+    verifiedQrRef.current = null;
 
     setLoading(true);
     clearScanDiagnostic();
 
     try {
-      // STEP 1: Verify Signature
-      const verifyRes = await fetch(
-        `${API_BASE}/api/orders/verify-receipt`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ group_id: groupId }),
+      // The backend parses and verifies the signed {data,sig} JSON; raw order IDs are insufficient.
+      const verifyRes = await fetch(`${API_BASE}/api/orders/verify`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
         },
-      );
-
+        body: JSON.stringify({ qr: decodedText }),
+      });
       const verifyData = await verifyRes.json();
 
-      if (!verifyData.isValid) {
+      if (!verifyRes.ok || !verifyData.isValid) {
+        const message = verifyData.message || "Invalid or Tampered Receipt";
         showScanDiagnostic({
-          code: "TAMPERED_QR",
+          code: verifyData.code || "INVALID_RECEIPT",
           title: "Security Alert",
-          message: `${verifyData.message || "Digital signature mismatch."} This order is blocked and will not be recorded in Order Management.`,
+          message,
           hint: "Escalate to an administrator. Dismiss this message to scan another receipt.",
         });
-        setTamperDiffs(verifyData.diffs || []);
-        blockOrderGroup(Number(groupId));
-        setSignedSnapshot(verifyData.signed_snapshot || null);
-        showToast("error", "SECURITY ALERT", "Digital signature mismatch.");
+        setTamperDiffs([]);
+        setSignedSnapshot(null);
+        showToast("error", "Security Alert", message);
         isProcessingRef.current = false;
         setLoading(false);
         return;
       }
 
-      // STEP 2: Load Preview
-      const res = await fetch(
-        `${API_BASE}/api/orders/scan-preview`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ group_id: groupId }),
-        },
-      );
+      const groupId = String(verifyData.group_id ?? "");
+      if (isGroupBlocked(Number(groupId))) {
+        showScanDiagnostic({
+          code: "BLOCKED_RECEIPT",
+          title: "Blocked Receipt",
+          message: "This receipt was previously flagged as tampered and is blocked.",
+          hint: "Escalate to an administrator. It will not appear in Order Management.",
+        });
+        showToast("error", "Blocked Receipt", "Tampered receipts cannot be processed.");
+        isProcessingRef.current = false;
+        setLoading(false);
+        return;
+      }
 
+      // Re-send the exact raw QR; confirm-scan verifies it again inside a DB transaction.
+      verifiedQrRef.current = decodedText;
+      const res = await fetch(`${API_BASE}/api/orders/scan-preview`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ qr: decodedText }),
+      });
       const data = await res.json();
 
       if (!res.ok) {
-        const diagnostic = mapScanError(
-          data.code,
-          data.message || "Failed to process order.",
-        );
+        const diagnostic = mapScanError(data.code, data.message || "Failed to process order.");
         showScanDiagnostic(diagnostic);
         showToast("error", diagnostic.title, diagnostic.message);
         isProcessingRef.current = false;
@@ -339,11 +355,7 @@ const Scanner = () => {
         previewOpenRef.current = true;
         setPreviewData(data.group);
         setEditedItems(data.items);
-        showToast(
-          "success",
-          "Receipt Verified!",
-          `Loaded receipt for ${data.user?.full_name || "Student"}`,
-        );
+        showToast("success", "Receipt Verified!", `Loaded receipt for ${data.user?.full_name || "Student"}`);
       }
     } catch (error: any) {
       showScanDiagnostic({
@@ -435,7 +447,7 @@ const Scanner = () => {
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            group_id: groupId,
+            qr: verifiedQrRef.current,
             items,
             expected_status: previewData?.status || "Pending",
           }),
@@ -471,6 +483,7 @@ const Scanner = () => {
 
       previewOpenRef.current = false;
       setPreviewData(null);
+      verifiedQrRef.current = null;
 
       setTimeout(() => {
         setSuccessData(null);
@@ -495,6 +508,7 @@ const Scanner = () => {
     previewOpenRef.current = false;
     setPreviewData(null);
     setEditedItems([]);
+    verifiedQrRef.current = null;
     isProcessingRef.current = false;
   };
 

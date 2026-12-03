@@ -44,7 +44,10 @@ router.post(
   confirmScanOrder,
 );
 
-// ✅ NEW: Verify Receipt Signature Route
+// Verify signed QR, exact payload snapshot, and replay state.
+router.post("/verify", protect, authorize(["admin", "staff"]), verifyReceiptSignature);
+
+// Backward-compatible alias for existing clients.
 router.post(
   "/verify-receipt",
   protect,

@@ -34,6 +34,7 @@ import Toast from "../../components/Toast/Toast";
 import type { ToastMessage, ToastType } from "../../components/Toast/Toast";
 import ConfirmDialog from "../../components/Toast/ConfirmDialog";
 import { COURSES } from "../../constants/courses";
+import { buildSignedQrUrl } from "../../utils/signedQr";
 
 const COURSE_FILTERS = ["My Course", "All", ...COURSES];
 
@@ -396,6 +397,11 @@ const Shop = () => {
             total: cartTotal,
             items: orderSummary,
             digitalSignature: data.digitalSignature,
+            digital_signature: data.digitalSignature,
+            payloadSnapshot: data.payloadSnapshot,
+            payload_snapshot: data.payloadSnapshot,
+            groupCode: data.groupCode,
+            group_code: data.groupCode,
           });
 
           setCart((prev) => prev.filter((item) => !item.isSelected));
@@ -944,13 +950,12 @@ const Shop = () => {
               </p>
             </div>
             <div className="receipt-qr-box">
-              <div className="receipt-group-label">
-                Group #GRP-{String(receiptData.groupId).padStart(3, "0")}
-              </div>
               <img
-                src={`${QR_SERVICE_BASE}/generate-qr?order_id=${receiptData.groupId}`}
-                alt={`QR for Group ${receiptData.groupId}`}
+                src={buildSignedQrUrl(receiptData, QR_SERVICE_BASE)}
+                alt="QR code for your LCC order"
                 className="receipt-qr-img"
+                width={180}
+                height={180}
               />
             </div>
 
@@ -976,7 +981,7 @@ const Shop = () => {
                   gap: "6px",
                 }}
               >
-                <ShieldCheck size={18} /> Protected by Digital Signature
+                <ShieldCheck size={18} aria-hidden="true" /> Cryptographically Secured (RSA-2048 &amp; SHA-256)
               </p>
               <p
                 style={{
@@ -985,7 +990,7 @@ const Shop = () => {
                   margin: "4px 0 0 0",
                 }}
               >
-                This receipt is cryptographically secured and verified.
+                The QR code contains an encrypted digital signature for security.
               </p>
             </div>
 

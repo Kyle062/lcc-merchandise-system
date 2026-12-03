@@ -524,7 +524,7 @@ table {
   .camera-modal,
   .refund-modal,
   .refund-receipt-card {
-    width: 100%;
+    width: min(100%, var(--modal-max-width, 480px));
     max-width: 100%;
     max-height: calc(100vh - 24px);
     max-height: calc(100svh - 24px);

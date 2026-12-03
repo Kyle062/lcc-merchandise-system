@@ -1,0 +1,26 @@
+# Secrets and generated runtime keys
+.env
+.env.*
+!.env.example
+server/.env
+server/.env.*
+!server/.env.example
+client/.env
+client/.env.*
+!client/.env.example
+server/keys/
+server/keys/private.pem
+server/keys/public.pem
+keys/
+**/private.pem
+**/public.pem
+
+# Dependencies and build output
+__pycache__/
+*.py[cod]
+node_modules/
+python-qr-service/venv/
+python-qr-service/.venv/
+dist/
+client/dist/
+server/dist/

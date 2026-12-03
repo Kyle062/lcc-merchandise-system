@@ -18,6 +18,13 @@ app.use(cors());
 // limit is too small.
 app.use(express.json({ limit: '10mb' }));
 
+// Keys are filesystem-only. No static file routing is registered; block /keys explicitly.
+app.use('/keys', (_req, res) => res.status(404).end());
+app.use((req, res, next) => {
+  if (req.path.split('/').includes('keys')) return res.status(404).end();
+  next();
+});
+
 app.get('/', (req, res) => {
   res.json({ message: 'LCC Merchandise API is running' });
 });

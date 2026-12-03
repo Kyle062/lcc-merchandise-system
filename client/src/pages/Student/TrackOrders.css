@@ -818,3 +818,40 @@
     justify-content: center;
   }
 }
+
+.qr-code-panel {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  display: inline-block;
+  line-height: 0;
+  padding: 10px;
+}
+
+.qr-code-panel img {
+  display: block;
+  height: 180px;
+  width: 180px;
+}
+
+.qr-security-badge {
+  align-items: center;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 999px;
+  color: #065f46;
+  cursor: help;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 6px;
+  justify-content: center;
+  line-height: 1.3;
+  margin: 12px auto 12px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 6px 12px;
+}
+
+.qr-security-badge + .checkout-submit-btn {
+  margin-top: 0;
+}

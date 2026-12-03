@@ -1,11 +1,11 @@
 import { Request, Response } from "express";
+import { randomUUID } from "crypto";
 import db from "../config/db";
 import {
   signReceipt,
   verifyReceipt,
   buildOrderSnapshot,
   buildCanonicalString,
-  diffSnapshots,
   OrderSnapshot,
 } from "../utils/cryptoUtils";
 import {
@@ -264,7 +264,7 @@ export const getMyOrders = async (req: Request, res: Response) => {
       `
       SELECT 
         o.id, o.quantity, o.total_price, o.order_date, o.group_id,
-        g.status AS status, g.group_code, g.digital_signature,
+        g.status AS status, g.group_code, g.digital_signature, g.payload_snapshot,
         p.name AS product_name, p.size AS product_size,
         r.id AS refund_id, r.status AS refund_status,
         r.reason AS refund_reason, r.refunded_at AS refunded_at,
@@ -295,13 +295,12 @@ export const reconcileOrders = async (req: Request, res: Response) => {
     const [groups]: any = await db.query(
       `SELECT id, group_code, payload_snapshot, digital_signature
        FROM order_groups
-       WHERE group_code LIKE 'GRP-%'
        ORDER BY id ASC`,
     );
 
     const groupsInRange = groups.filter((group: any) => {
-      const suffix = Number(String(group.group_code).replace(/\D/g, ""));
-      return Number.isFinite(suffix) && suffix >= from && suffix <= to;
+      const groupId = Number(group.id);
+      return Number.isFinite(groupId) && groupId >= from && groupId <= to;
     });
 
     const results = [];
@@ -405,7 +404,8 @@ export const placeOrder = async (req: Request, res: Response) => {
       }
     }
 
-    const groupCode = `GRP-${Date.now()}`;
+    // Group codes are random identifiers; never derive them from a sequence or timestamp.
+    const groupCode = `LCC-ORDER-${randomUUID()}`;
     const [groupResult]: any = await conn.query(
       "INSERT INTO order_groups (user_id, group_code, status) VALUES (?, ?, ?)",
       [user_id, groupCode, "Pending"],
@@ -481,7 +481,7 @@ export const placeOrder = async (req: Request, res: Response) => {
     // 4. Save signature + snapshot
     await conn.query(
       "UPDATE order_groups SET digital_signature = ?, payload_snapshot = ? WHERE id = ?",
-      [digitalSignature, JSON.stringify(snapshot), groupId],
+      [digitalSignature, payloadString, groupId],
     );
 
     await conn.commit();
@@ -489,7 +489,9 @@ export const placeOrder = async (req: Request, res: Response) => {
     res.status(201).json({
       message: "Order placed",
       groupId,
+      groupCode,
       digitalSignature,
+      payloadSnapshot: payloadString,
       total: snapshot.total,
     });
   } catch (error: any) {
@@ -501,288 +503,261 @@ export const placeOrder = async (req: Request, res: Response) => {
   }
 };
 
-// ✅ Verify Receipt Signature (With Field-Level Diff)
-export const verifyReceiptSignature = async (req: Request, res: Response) => {
-  const { group_id } = req.body;
+const INVALID_RECEIPT_MESSAGE = "Invalid or Tampered Receipt";
 
-  try {
-    // 1. Fetch group + stored snapshot
-    const [groupRows]: any = await db.query(
-      "SELECT id, group_code, user_id, digital_signature, payload_snapshot FROM order_groups WHERE id = ?",
-      [group_id],
+class InvalidReceiptError extends Error {
+  status = 403;
+  code = "INVALID_RECEIPT";
+
+  constructor() {
+    super(INVALID_RECEIPT_MESSAGE);
+    this.name = "InvalidReceiptError";
+  }
+}
+
+class ReceiptNotPendingError extends Error {
+  status = 409;
+  code = "ALREADY_CLAIMED";
+
+  constructor(public currentStatus: string) {
+    super(
+      `Already claimed: this order is ${currentStatus} and cannot be scanned again.`,
     );
+    this.name = "ReceiptNotPendingError";
+  }
+}
 
-    if (groupRows.length === 0) {
-      return res
-        .status(404)
-        .json({ isValid: false, message: "Order group not found" });
-    }
+interface SignedReceipt {
+  dataCanonical: string;
+  sig: string;
+  payload: any;
+  groupId: number;
+}
 
-    const group = groupRows[0];
+const canonicalizeReceiptData = (value: any): string => {
+  const parsed = typeof value === "string" ? JSON.parse(value) : value;
+  return buildCanonicalString(parsed);
+};
 
-    // 2. Legacy fallback: no signature at all
-    if (!group.digital_signature) {
-      return res.json({
-        isValid: false,
-        message: "No digital signature found for this receipt.",
-        diffs: [
-          {
-            field: "digital_signature",
-            signed: "(missing)",
-            current: "(missing)",
-          },
-        ],
-      });
-    }
+// Parse a raw signed QR string or an already-decoded {data,sig} object.
+const parseSignedReceipt = (body: any): SignedReceipt => {
+  const rawQr = body?.qr ?? body?.qr_code ?? body?.receipt ?? body?.raw_qr;
+  let source = body;
 
-    // 3. Legacy fallback: old order that has signature but no snapshot
-    if (!group.payload_snapshot) {
-      return res.json({
-        isValid: false,
-        legacy: true,
-        message:
-          "This order was placed before the secure snapshot system. It cannot be verified.",
-        diffs: [
-          {
-            field: "payload_snapshot",
-            signed: "(missing — legacy order)",
-            current: "(unverifiable)",
-          },
-        ],
-      });
-    }
+  if (typeof rawQr === "string") source = JSON.parse(rawQr);
+  else if (rawQr && typeof rawQr === "object") source = rawQr;
 
-    // 4. Rebuild LIVE snapshot from current DB state
-    const [userRows]: any = await db.query(
-      "SELECT id, username, full_name, email, course FROM users WHERE id = ?",
-      [group.user_id],
-    );
-    if (userRows.length === 0) {
-      return res.json({ isValid: false, message: "User no longer exists." });
-    }
-    const user = userRows[0];
+  const dataCanonical = canonicalizeReceiptData(source?.data);
+  const sig = source?.sig ?? source?.signature;
+  if (typeof sig !== "string" || sig.length === 0) throw new InvalidReceiptError();
 
-    const [itemRows]: any = await db.query(
-      `SELECT o.product_id, o.quantity, o.total_price,
-              p.name, p.size, p.course, p.price
-       FROM orders o
-       JOIN products p ON o.product_id = p.id
-       WHERE o.group_id = ?
-       ORDER BY o.id ASC`,
-      [group_id],
-    );
+  const payload = JSON.parse(dataCanonical);
+  const groupId = Number(payload?.group_id ?? payload?.order_id);
+  if (!Number.isInteger(groupId)) throw new InvalidReceiptError();
 
-    // 5. Rebuild snapshot
-    const storedSnapshot: OrderSnapshot = JSON.parse(
-      typeof group.payload_snapshot === "string"
-        ? group.payload_snapshot
-        : JSON.stringify(group.payload_snapshot),
-    );
+  return { dataCanonical, sig, payload, groupId };
+};
 
-    const liveSnapshot = buildOrderSnapshot({
-      group_id: group.id,
-      group_code: group.group_code,
-      user: {
-        id: user.id,
-        username: user.username,
-        full_name: user.full_name,
-        email: user.email,
-        course: user.course,
-      },
-      items: itemRows.map((r: any) => ({
-        product_id: r.product_id,
-        name: r.name,
-        size: r.size,
-        course: r.course,
-        quantity: r.quantity,
-        unit_price: Number(r.price),
-      })),
-      timestamp: storedSnapshot.timestamp, // keep original timestamp
-    });
+const verifySignedReceiptAgainstGroup = (
+  signedReceipt: SignedReceipt,
+  group: any,
+): void => {
+  if (
+    !group ||
+    Number(group.id) !== signedReceipt.groupId ||
+    !group.digital_signature ||
+    !group.payload_snapshot
+  ) {
+    throw new InvalidReceiptError();
+  }
 
-    // 6. Recompute signature from LIVE snapshot
-    const liveString = buildCanonicalString(liveSnapshot);
-    const recomputedSignature = signReceipt(liveString);
+  // Step 2: verify RSA-2048/SHA-256 over the canonical QR data.
+  if (!verifyReceipt(signedReceipt.dataCanonical, signedReceipt.sig)) {
+    throw new InvalidReceiptError();
+  }
 
-    // 7. Compare
-    const signaturesMatch = recomputedSignature === group.digital_signature;
-
-    if (signaturesMatch) {
-      return res.json({
-        isValid: true,
-        message: "Signature is valid. No tampering detected.",
-        diffs: [],
-      });
-    }
-
-    // 8. Tampered! Compute field-level diff
-    const diffs = diffSnapshots(storedSnapshot, liveSnapshot);
-
-    return res.json({
-      isValid: false,
-      message: "TAMPERED RECEIPT DETECTED. Fields have been modified.",
-      diffs,
-      signed_snapshot: storedSnapshot, // ✅ Send this so frontend can read product names
-    });
-  } catch (error: any) {
-    console.error("❌ verifyReceiptSignature error:", error.message);
-    res.status(500).json({
-      isValid: false,
-      message: "Error verifying signature",
-      details: error.message,
-    });
+  // Step 4: require exact canonical snapshot equality with the QR data.
+  const storedCanonical = canonicalizeReceiptData(group.payload_snapshot);
+  if (
+    !verifyReceipt(storedCanonical, String(group.digital_signature)) ||
+    signedReceipt.dataCanonical !== storedCanonical ||
+    (signedReceipt.payload?.group_code &&
+      group.group_code &&
+      signedReceipt.payload.group_code !== group.group_code)
+  ) {
+    throw new InvalidReceiptError();
   }
 };
 
-// Scan Preview (Gets group details for the modal before confirming)
-export const getScanPreview = async (req: Request, res: Response) => {
-  const { group_id } = req.body;
-  try {
-    const [groupRows]: any = await db.query(
-      "SELECT * FROM order_groups WHERE id = ?",
-      [group_id],
-    );
+const assertOrderPending = (group: any): void => {
+  const currentStatus = String(group?.status || "");
+  // Reject every replay, including Processing; the explicit Completed/Refunded cases are part of this check.
+  if (currentStatus !== "Pending") throw new ReceiptNotPendingError(currentStatus);
+};
 
-    if (groupRows.length === 0)
-      return res.status(404).json({
-        message: "Invalid order. This QR receipt was not found.",
-        code: "INVALID_ORDER",
-      });
+// Verify signed QR, exact snapshot equality, and replay state in one DB transaction.
+export const verifyReceiptSignature = async (req: Request, res: Response) => {
+  const conn = await db.getConnection();
+
+  try {
+    await conn.beginTransaction();
+
+    // Step 1: parse only the signed QR payload; never trust a separate group_id.
+    const signedReceipt = parseSignedReceipt(req.body);
+    const [groupRows]: any = await conn.query(
+      `SELECT id, group_code, user_id, digital_signature, payload_snapshot, status
+       FROM order_groups WHERE id = ? FOR UPDATE`,
+      [signedReceipt.groupId],
+    );
+    if (groupRows.length === 0) throw new InvalidReceiptError();
 
     const group = groupRows[0];
+    verifySignedReceiptAgainstGroup(signedReceipt, group);
+    // Step 5: replay check while holding the order-row lock.
+    assertOrderPending(group);
 
-    if (group.status === "Refunded")
-      return res.status(400).json({
-        message: "This order has been refunded and cannot be scanned.",
-        code: "REFUNDED_ORDER",
-      });
-
-    if (!group.digital_signature) {
-      return res.status(400).json({
-        message: "TAMPERED RECEIPT: Missing Digital Signature.",
-        code: "UNSUPPORTED_QR",
+    await conn.commit();
+    res.json({
+      isValid: true,
+      message: "Signature is valid. No tampering detected.",
+      group_id: group.id,
+      group_code: group.group_code,
+      currentStatus: group.status,
+      diffs: [],
+    });
+  } catch (error: any) {
+    await conn.rollback();
+    if (error instanceof InvalidReceiptError || error instanceof SyntaxError) {
+      return res.status(403).json({
+        isValid: false,
+        message: INVALID_RECEIPT_MESSAGE,
       });
     }
-
-    if (group.status !== "Pending")
-      return res.status(409).json({
-        message: `Already claimed: this order is ${group.status} and cannot be scanned again.`,
-        code: "ALREADY_CLAIMED",
-        currentStatus: group.status,
+    if (error instanceof ReceiptNotPendingError) {
+      return res.status(error.status).json({
+        isValid: false,
+        message: error.message,
+        code: error.code,
+        currentStatus: error.currentStatus,
       });
+    }
+    console.error("verifyReceiptSignature error:", error?.message || "Unknown error");
+    res.status(500).json({ isValid: false, message: INVALID_RECEIPT_MESSAGE });
+  } finally {
+    conn.release();
+  }
+};
 
-    const [dbItems]: any = await db.query(
+// Scan Preview repeats signature, snapshot, and locked replay checks before showing any order data.
+export const getScanPreview = async (req: Request, res: Response) => {
+  const conn = await db.getConnection();
+
+  try {
+    await conn.beginTransaction();
+    const signedReceipt = parseSignedReceipt(req.body);
+    const groupId = signedReceipt.groupId;
+    const [groupRows]: any = await conn.query(
+      `SELECT * FROM order_groups WHERE id = ? FOR UPDATE`,
+      [groupId],
+    );
+    if (groupRows.length === 0) throw new InvalidReceiptError();
+
+    const group = groupRows[0];
+    verifySignedReceiptAgainstGroup(signedReceipt, group);
+    assertOrderPending(group);
+
+    const [dbItems]: any = await conn.query(
       `SELECT o.id, o.product_id, o.quantity, o.total_price, p.name, p.size, p.price
        FROM orders o JOIN products p ON o.product_id = p.id
        WHERE o.group_id = ?
        ORDER BY o.id ASC`,
-      [group_id],
+      [groupId],
     );
 
     const orderByProduct = new Map<number, any>();
-    for (const row of dbItems) {
-      orderByProduct.set(Number(row.product_id), row);
-    }
+    for (const row of dbItems) orderByProduct.set(Number(row.product_id), row);
 
-    let items: any[] = [];
+    const snapshot: OrderSnapshot = JSON.parse(signedReceipt.dataCanonical);
+    const items = snapshot.items.map((i) => {
+      const orderRow = orderByProduct.get(Number(i.product_id));
+      if (!orderRow) throw new InvalidReceiptError();
 
-    if (group.payload_snapshot) {
-      const snapshot: OrderSnapshot = JSON.parse(
-        typeof group.payload_snapshot === "string"
-          ? group.payload_snapshot
-          : JSON.stringify(group.payload_snapshot),
-      );
+      return {
+        id: orderRow.id,
+        product_id: Number(i.product_id),
+        name: i.name,
+        size: i.size,
+        quantity: i.quantity,
+        price: Number(i.unit_price),
+        total_price: Number(i.subtotal),
+      };
+    });
 
-      items = snapshot.items.map((i) => {
-        const orderRow = orderByProduct.get(Number(i.product_id));
-        if (!orderRow) {
-          throw new Error(
-            `Signed product ${i.product_id} is missing from this order group.`,
-          );
-        }
-
-        return {
-          id: orderRow.id,
-          product_id: Number(i.product_id),
-          name: i.name,
-          size: i.size,
-          quantity: i.quantity,
-          price: Number(i.unit_price),
-          total_price: Number(i.subtotal),
-        };
-      });
-    } else {
-      items = dbItems;
-    }
-
-    const [userRows]: any = await db.query(
+    const [userRows]: any = await conn.query(
       "SELECT full_name, course FROM users WHERE id = ?",
       [group.user_id],
     );
 
+    await conn.commit();
     res.json({
       group,
       user: userRows[0] || { full_name: "Unknown" },
       items,
     });
   } catch (error: any) {
-    res
-      .status(500)
-      .json({ message: "Error fetching preview", details: error.message });
+    await conn.rollback();
+    if (error instanceof InvalidReceiptError || error instanceof SyntaxError) {
+      return res.status(403).json({ message: INVALID_RECEIPT_MESSAGE, code: "INVALID_RECEIPT" });
+    }
+    if (error instanceof ReceiptNotPendingError) {
+      return res.status(error.status).json({
+        message: error.message,
+        code: error.code,
+        currentStatus: error.currentStatus,
+      });
+    }
+    console.error("getScanPreview error:", error?.message || "Unknown error");
+    res.status(500).json({ message: "Error fetching preview" });
+  } finally {
+    conn.release();
   }
 };
 
 export const confirmScanOrder = async (req: Request, res: Response) => {
-  const groupId = Number(req.body.group_id);
   const items = req.body.items;
   const conn = await db.getConnection();
 
   try {
-    if (!Number.isInteger(groupId) || !Array.isArray(items) || items.length === 0) {
-      return res.status(400).json({
-        message: "A valid group_id and at least one item are required.",
-      });
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: "At least one item is required." });
     }
 
     await conn.beginTransaction();
 
+    // Repeat all QR verification inside this transaction; never trust an earlier /verify call.
+    const signedReceipt = parseSignedReceipt(req.body);
+    const groupId = signedReceipt.groupId;
     const [groupRows]: any = await conn.query(
-      "SELECT id, status FROM order_groups WHERE id = ? FOR UPDATE",
+      `SELECT id, group_code, user_id, digital_signature, payload_snapshot, status
+       FROM order_groups WHERE id = ? FOR UPDATE`,
       [groupId],
     );
-    if (groupRows.length === 0) {
-      const error: any = new Error("Invalid order. This QR receipt was not found.");
-      error.status = 404;
-      error.code = "INVALID_ORDER";
-      throw error;
-    }
-    if (groupRows[0].status === "Refunded") {
-      const error: any = new Error(
-        "This order has been refunded and cannot be scanned.",
-      );
-      error.status = 400;
-      error.code = "REFUNDED_ORDER";
-      throw error;
-    }
-    if (groupRows[0].status !== "Pending") {
-      const error: any = new Error(
-        `Already claimed: this order is ${groupRows[0].status} and cannot be scanned again.`,
-      );
-      error.status = 409;
-      error.code = "ALREADY_CLAIMED";
-      error.currentStatus = groupRows[0].status;
-      throw error;
-    }
+    if (groupRows.length === 0) throw new InvalidReceiptError();
+
+    const group = groupRows[0];
+    verifySignedReceiptAgainstGroup(signedReceipt, group);
+    // Step 5: row lock plus status check prevents screenshot and double-scan replay.
+    assertOrderPending(group);
     if (
       req.body.expected_status &&
-      req.body.expected_status !== groupRows[0].status
+      req.body.expected_status !== group.status
     ) {
       const error: any = new Error(
-        `This order changed to ${groupRows[0].status} before confirmation. Refresh and scan again.`,
+        `This order changed to ${group.status} before confirmation. Refresh and scan again.`,
       );
       error.status = 409;
       error.code = "STATUS_CONFLICT";
-      error.currentStatus = groupRows[0].status;
+      error.currentStatus = group.status;
       throw error;
     }
 
@@ -803,6 +778,8 @@ export const confirmScanOrder = async (req: Request, res: Response) => {
     }
 
     const processedIds = new Set<number>();
+
+    let confirmedTotal = 0;
 
     for (const item of items) {
       const orderId = Number(item.id);
@@ -828,9 +805,9 @@ export const confirmScanOrder = async (req: Request, res: Response) => {
       if (productRows[0].stock_quantity < quantity)
         throw new Error(`Not enough stock for ${productRows[0].name}.`);
 
-      const totalPrice = Number.isFinite(Number(item.total_price))
-        ? Number(item.total_price)
-        : Number((Number(orderRow.price) * quantity).toFixed(2));
+      // Price comes from the locked database row; client totals are not authoritative.
+      const totalPrice = Number((Number(orderRow.price) * quantity).toFixed(2));
+      confirmedTotal += totalPrice;
 
       await conn.query(
         "UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?",
@@ -842,13 +819,19 @@ export const confirmScanOrder = async (req: Request, res: Response) => {
       );
     }
 
+    const removedIds = [...ordersById.keys()].filter((id) => !processedIds.has(id));
+    if (removedIds.length > 0) {
+      await conn.query(
+        `DELETE FROM orders WHERE group_id = ? AND id IN (${removedIds
+          .map(() => "?")
+          .join(",")})`,
+        [groupId, ...removedIds],
+      );
+    }
+
     await conn.query(
-      "UPDATE orders SET status = 'Processing' WHERE group_id = ?",
-      [groupId],
-    );
-    await conn.query(
-      "UPDATE order_groups SET status = 'Processing' WHERE id = ?",
-      [groupId],
+      "UPDATE order_groups SET status = 'Processing', total_amount = ? WHERE id = ?",
+      [confirmedTotal, groupId],
     );
 
     await conn.commit();
@@ -860,7 +843,17 @@ export const confirmScanOrder = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     await conn.rollback();
-    console.error("confirmScanOrder error:", error.message);
+    if (error instanceof InvalidReceiptError || error instanceof SyntaxError) {
+      return res.status(403).json({ message: INVALID_RECEIPT_MESSAGE, code: "INVALID_RECEIPT" });
+    }
+    if (error instanceof ReceiptNotPendingError) {
+      return res.status(error.status).json({
+        message: error.message,
+        code: error.code,
+        currentStatus: error.currentStatus,
+      });
+    }
+    console.error("confirmScanOrder error:", error?.message || "Unknown error");
     res.status(error.status || 500).json({
       message: error.message || "Server error during confirmation",
       code: error.code || "CONFIRM_FAILED",

@@ -20,6 +20,12 @@ const ensureKeysExist = (): { privateKey: string; publicKey: string } => {
   }
 
   if (fs.existsSync(PRIVATE_KEY_PATH) && fs.existsSync(PUBLIC_KEY_PATH)) {
+    // Restrict private-key access to the backend user where the OS supports it.
+    try {
+      fs.chmodSync(PRIVATE_KEY_PATH, 0o600);
+    } catch {
+      // Windows ACLs are managed separately; never expose the key over HTTP.
+    }
     return {
       privateKey: fs.readFileSync(PRIVATE_KEY_PATH, "utf8"),
       publicKey: fs.readFileSync(PUBLIC_KEY_PATH, "utf8"),
@@ -161,15 +167,25 @@ export const signReceipt = (data: string): string => {
 };
 
 export const verifyReceipt = (data: string, signature: string): boolean => {
-  try {
-    const verify = crypto.createVerify("SHA256");
-    verify.update(data);
-    verify.end();
-    return verify.verify(publicKey, signature, "hex");
-  } catch (error) {
-    console.error("Verification error:", error);
-    return false;
-  }
+  const verifyWithEncoding = (
+    encoding: "hex" | "base64" | "base64url",
+  ): boolean => {
+    try {
+      const verify = crypto.createVerify("SHA256");
+      verify.update(data);
+      verify.end();
+      return verify.verify(publicKey, signature, encoding);
+    } catch {
+      return false;
+    }
+  };
+
+  // Node.js emits hex. Accept base64 variants at the boundary for interoperable QR readers.
+  return (
+    verifyWithEncoding("hex") ||
+    verifyWithEncoding("base64") ||
+    verifyWithEncoding("base64url")
+  );
 };
 
 /* =========================================================================

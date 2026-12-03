@@ -5,14 +5,25 @@ from datetime import datetime, timedelta           # Date/time helpers for timef
 import base64                                      # Decodes base64 image sent from frontend
 import io                                          # In-memory byte streams (unused here but imported)
 from PIL import Image                              # Image library (unused here but imported)
-from pyzbar.pyzbar import decode                   # Barcode / QR decoder
-import cv2                                         # OpenCV for image preprocessing
-import numpy as np                                 # Array operations for OpenCV
-import pytesseract                                 # OCR engine wrapper (reads text from images)
 import re                                          # Regex for extracting ID digits
 
-# Tells pytesseract where the Tesseract OCR executable lives on Windows
-pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+try:
+    from pyzbar.pyzbar import decode               # Barcode / QR decoder
+except Exception:
+    decode = None
+
+try:
+    import cv2                                     # OpenCV for image preprocessing
+    import numpy as np                             # Array operations for OpenCV
+except Exception:
+    cv2 = None
+    np = None
+
+try:
+    import pytesseract                             # OCR engine wrapper (reads text from images)
+    pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+except Exception:
+    pytesseract = None
 
 app = Flask(__name__)                              # Creates the Flask application instance
 CORS(app)                                          # Allows all origins to call this API
@@ -28,6 +39,11 @@ db_config = {
 # Opens and returns a new MySQL connection using db_config
 def get_db_connection():
     return mysql.connector.connect(**db_config)
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"ok": True, "service": "analytics"})
 
 
 # ─────────────────────────────────────────────
@@ -305,6 +321,12 @@ def get_tailor_analytics():
 @app.route("/scan-id", methods=["POST"])
 def scan_id():
     try:
+        if decode is None or cv2 is None or np is None or pytesseract is None:
+            return jsonify({
+                "success": False,
+                "message": "ID scanning dependencies are not installed on this server (pyzbar/OpenCV/Tesseract).",
+            }), 503
+
         data = request.json                        # Read JSON body
         if not data or "image" not in data:        # Validate image field exists
             return jsonify({"success": False, "message": "Missing image."}), 400

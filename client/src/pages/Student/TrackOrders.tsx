@@ -21,12 +21,14 @@ import {
   Info,
   ReceiptText,
   UserRound,
+  ShieldCheck,
 } from "lucide-react";
 import "./TrackOrders.css";
 import logo from "../../assets/images/LCClogo1.png";
 import Toast from "../../components/Toast/Toast";
 import type { ToastMessage, ToastType } from "../../components/Toast/Toast";
 import ConfirmDialog from "../../components/Toast/ConfirmDialog";
+import { buildSignedQrUrl } from "../../utils/signedQr";
 import RefundReceipt, {
   type RefundReceiptData,
 } from "../../components/RefundReceipt/RefundReceipt";
@@ -35,7 +37,7 @@ const TrackOrders = () => {
   const navigate = useNavigate();
   const [groupedOrders, setGroupedOrders] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedQR, setSelectedQR] = useState<number | null>(null);
+  const [selectedQR, setSelectedQR] = useState<any | null>(null);
   const [filter, setFilter] = useState("All");
   const [refundOrder, setRefundOrder] = useState<any | null>(null);
   const [refundReason, setRefundReason] = useState("");
@@ -92,8 +94,11 @@ const TrackOrders = () => {
           if (!acc[gid]) {
             acc[gid] = {
               group_id: gid,
+              group_code: item.group_code,
               status: item.status,
               order_date: item.order_date,
+              digital_signature: item.digital_signature,
+              payload_snapshot: item.payload_snapshot,
               total_price: 0,
               items: [],
               refund_reason: item.refund_reason,
@@ -497,7 +502,7 @@ const TrackOrders = () => {
                         <div className="order-buttons">
                           <button
                             className="qr-btn"
-                            onClick={() => setSelectedQR(group.group_id)}
+                            onClick={() => setSelectedQR(group)}
                           >
                             <QrCode size={16} /> View QR
                           </button>
@@ -684,32 +689,24 @@ const TrackOrders = () => {
             >
               Present this to the staff.
             </p>
-            <div
-              style={{
-                border: "1px solid #e5e7eb",
-                padding: "10px",
-                borderRadius: "8px",
-                display: "inline-block",
-              }}
-            >
-              <p
-                style={{
-                  fontWeight: "bold",
-                  marginBottom: "10px",
-                  color: "#00874e",
-                }}
-              >
-                Group #GRP-{String(selectedQR).padStart(3, "0")}
-              </p>
+            <div className="qr-code-panel">
               <img
-                src={`${QR_SERVICE_BASE}/generate-qr?order_id=${selectedQR}`}
-                alt={`QR for Group ${selectedQR}`}
-                style={{ width: "180px", height: "180px" }}
+                src={buildSignedQrUrl(selectedQR, QR_SERVICE_BASE)}
+                alt="QR code for your LCC order"
+                width={180}
+                height={180}
               />
             </div>
+            <span
+              className="qr-security-badge"
+              title="The QR code contains an encrypted digital signature for security."
+              aria-label="Cryptographically Secured (RSA-2048 & SHA-256). The QR code contains an encrypted digital signature for security."
+            >
+              <ShieldCheck size={16} aria-hidden="true" />
+              Cryptographically Secured (RSA-2048 &amp; SHA-256)
+            </span>
             <button
               className="checkout-submit-btn"
-              style={{ marginTop: "20px" }}
               onClick={() => setSelectedQR(null)}
             >
               Close

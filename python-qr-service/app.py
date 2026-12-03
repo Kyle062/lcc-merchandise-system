@@ -2,30 +2,61 @@ from flask import Flask, request, jsonify, send_file   # Flask core: app, query 
 from flask_cors import CORS                            # Enables cross-origin requests from the frontend
 import qrcode                                          # QR code generator library
 import io                                              # In-memory byte streams (used for the image buffer)
+import json                                            # Canonical JSON for signed QR payloads
 
 app = Flask(__name__)                                  # Creates the Flask application instance
 CORS(app, resources={r"/*": {"origins": "*"}})         # Allow ALL origins on ALL routes (dev-friendly, lock down in prod)
 
 
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"ok": True, "service": "qr"})
+
+
+def canonical_json(value):
+    """Return stable UTF-8 JSON: sorted keys, no insignificant whitespace."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def build_signed_qr_payload(data, sig):
+    """Return canonical data plus an RSA-SHA256 signature; signing stays in Node.js."""
+    if isinstance(data, str):
+        data = json.loads(data)
+    canonical_data = canonical_json(data)
+    return canonical_json({"data": canonical_data, "sig": sig})
+
+
 # ─────────────────────────────────────────────
-# ROUTE: /generate-qr  (GET)
-# Example: GET /generate-qr?order_id=123
-# Generates a QR code image encoding "LCC-ORDER-<id>" and returns it as a PNG
+# ROUTE: /generate-qr  (GET or POST)
+# Input: canonical order `data` plus RSA-SHA256 `sig` from the Node backend.
+# Output: PNG QR containing canonical {"data":"...canonical_payload...","sig":"..."}.
+# The private key is read only by Node.js; this service never emits unsigned order QRs.
 # ─────────────────────────────────────────────
-@app.route("/generate-qr", methods=["GET"])
+@app.route("/generate-qr", methods=["GET", "POST"])
 def generate_qr():
-    order_id = request.args.get("order_id")            # Read ?order_id= from the URL
-    if not order_id:                                   # Reject missing/empty order_id
-        return jsonify({"error": "Order ID is required"}), 400
+    body = request.get_json(silent=True) or {}
+    source = request.args if request.method == "GET" else {**request.args, **body}
+    raw_qr = source.get("qr")
+
+    try:
+        if isinstance(raw_qr, str):
+            source = json.loads(raw_qr)
+        data = source.get("data", source.get("payload"))
+        sig = source.get("sig", source.get("signature"))
+        if data is None or not isinstance(sig, str) or not sig:
+            return jsonify({"error": "Canonical order data and RSA signature are required"}), 400
+        qr_text = build_signed_qr_payload(data, sig)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return jsonify({"error": "Canonical order data must be valid JSON"}), 400
 
     qr = qrcode.QRCode(
-        version=1,                                     # Smallest QR size (auto-grows via fit=True)
-        error_correction=1,                            # Error correction level (1 = L, ~7% damage tolerance)
-        box_size=10,                                   # Pixels per QR module (bigger = larger image)
+        version=None,                                  # Auto-select the smallest QR version that fits
+        error_correction=1,                            # Error correction level L for compact receipts
+        box_size=10,                                   # Pixels per QR module
         border=4,                                      # Quiet zone border (4 modules, standard minimum)
     )
-    qr.add_data(f"LCC-ORDER-{order_id}")               # Content embedded in the QR code
-    qr.make(fit=True)                                  # Auto-resize QR version to fit the data
+    qr.add_data(qr_text)
+    qr.make(fit=True)
 
     img = qr.make_image(fill_color="black", back_color="white")  # Render QR as a PIL image
 

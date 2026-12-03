@@ -271,7 +271,42 @@ select:focus-visible,
   animation: fadeIn 0.2s ease-out both;
 }
 
-/* Every modal must stay inside the viewport, at every breakpoint. */
+/* Every modal must stay inside the viewport, at every breakpoint.
+   This file loads after feature stylesheets, so the cap belongs here. */
+:root {
+  --modal-max-width: 480px;
+}
+
+.modal-content {
+  --modal-max-width: 480px;
+}
+.cart-modal,
+.cart-drawer {
+  --modal-max-width: 420px;
+}
+.receipt-modal {
+  --modal-max-width: 480px;
+}
+.size-modal {
+  --modal-max-width: 440px;
+}
+.added-modal,
+.confirm-dialog {
+  --modal-max-width: 420px;
+}
+.tailor-modal {
+  --modal-max-width: 450px;
+}
+.camera-modal {
+  --modal-max-width: 480px;
+}
+.refund-modal {
+  --modal-max-width: 440px;
+}
+.refund-receipt-card {
+  --modal-max-width: 480px;
+}
+
 .modal-content,
 .cart-modal,
 .cart-drawer,
@@ -283,11 +318,23 @@ select:focus-visible,
 .camera-modal,
 .refund-modal,
 .refund-receipt-card {
+  width: min(100%, var(--modal-max-width, 480px));
   max-width: 100%;
   max-height: calc(100vh - 32px);
   max-height: calc(100svh - 32px);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.cart-drawer {
+  max-height: 100vh;
+  max-height: 100dvh;
+}
+
+.confirm-overlay,
+.tailor-modal-overlay,
+.camera-modal-overlay {
+  padding: 15px;
 }
 
 .cart-modal,
